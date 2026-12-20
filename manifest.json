@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v2.9.1 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v2.9.2 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 32,
-  "Description": "简约战术 HUD v2.9.1 · 修复栓动武器误报、分段换弹续接与逐发装填进度，倒计时同步实时动画。 | Minimal Tactical HUD v2.9.1 · Fixes false bolt-cycle prompts, interrupted reload checkpoints and per-shell progress. Timers follow live animations.",
+  "Version": 33,
+  "Description": "简约战术 HUD v2.9.2 · 修复 P-4 左轮空仓快速装弹进度条抢跑问题，同步倒计时与进度条，保留分段换弹刻度、后台散热余温条与三档预设。 | Minimal Tactical HUD v2.9.2 · Fixes P-4 Senator empty speedloader bar outrunning the timer, plus staged checkpoints, stowed cooling and 3 native presets.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.1 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v2.9.2 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

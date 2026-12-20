@@ -540,7 +540,7 @@ local WM_RELOAD_DUR = {
     ['fd585726'] = { 2.20, 2.20 }, -- P-33 Missile Pistol
     ['1220e497'] = { 1.85, 2.40 }, -- P/40-K Bolt Pistol
     ['2ac9b588'] = { 1.75, 2.30 }, -- P-69 Veto
-    ['3b60cae4'] = { 2.30, 2.30 }, -- P-4 Senator (speedloader when empty)
+    ['3b60cae4'] = { 2.30, 2.50 }, -- P-4 Senator (speedloader when empty)
 }
 
 local RIG_BY_MODEL = {}
@@ -1676,14 +1676,17 @@ function M.new()
             if rounds and (not st.last_r or rounds > st.last_r) then st.last_r = rounds end
 
             -- Path 1: Live Game Engine Animation Layer-11 Sync (syncs 100% on the VERY FIRST reload!)
-            if world and ST.read_anim then
+            -- Skip multi-subclip Path 1 for P-4 Senator empty speedloader so sub-clips never outrun the full reload timer.
+            if world and ST.read_anim and not (tid == '3b60cae4' and not st.shell_mode) then
                 local anim_e, anim_len, anim_st, anim_tail, rig_ok = ST.read_anim(now, me, w, world, tid, ST.epoch)
                 if anim_e and anim_len and (rig_ok or st.unrigged_ok or anim_e <= 0.42
                    or (el_valid and math.abs(anim_e - raw_el) <= 0.38)
                    or (st.anim_st ~= nil and st.anim_st ~= anim_st)) then
-                    if not rig_ok then st.unrigged_ok = true end
                     local tail = anim_tail or math.min(0.09, anim_len * 0.16)
                     local eff_len = math.max(0.12, anim_len - tail)
+                    local short_subclip = (not st.shell_mode and not st.resumed and st.base_dur and st.base_dur > 0.4 and eff_len < st.base_dur * 0.80)
+                    if not short_subclip then
+                    if not rig_ok then st.unrigged_ok = true end
                     if not st.shell_mode and not st.resumed and st.base_dur and st.base_dur > 0.4 and eff_len > st.base_dur * 1.25 then
                         eff_len = st.base_dur
                     end
@@ -1717,6 +1720,7 @@ function M.new()
                     local a_prog = (st.anim_floor or 0) + (1 - (st.anim_floor or 0)) * seg_p
                     st.anim_prog = math.max(st.anim_prog or 0, a_prog)
                     return true, clamp(st.anim_prog, 0.01, 0.99), false, st.last_kind
+                    end
                 end
             end
 

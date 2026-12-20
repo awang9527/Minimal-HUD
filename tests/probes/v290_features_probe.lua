@@ -221,9 +221,11 @@ senator.reload.active = true
 animate(4,1,.02,2); no_pause(); assert(last.arc_frac < .02)
 senator.reload.active = false
 tick(); no_pause()
-senator.rounds, senator.reload.active = 0, true
-animate(0,2,.5,2)
+senator.rounds, senator.reload.active, senator.reload.elapsed = 0, true, 1.25
+animate(0,2,.95,2)
 assert(last.stage_total == 2 and last.stage_marks[1] == .44 and last.stage_idx == 2)
+near(last.arc_frac, .50)
+near(last.stage_rem_sec, 1.25)
 senator.rounds, senator.reload.active, senator.reload.phase = 6, false, 0
 tick(); no_pause(); near(last.arc_frac,1)
 stingray.World, stingray.Unit, stingray.IdString64 = nil, nil, nil
