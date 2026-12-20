@@ -1,7 +1,8 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.2'
+local VERSION = 'minimal_hud v2.9.3'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
+local ModRoverHeat = require('mods/minimal_hud/rover_heat')
 local RATE_OWNER = 'mods/minimal_hud/main'
 
 local i18n        = require('mods/minimal_hud/i18n')
@@ -180,6 +181,7 @@ local ST = {
     stam = ModStamina.new(),
     strat = ModStrat.new(),
     wpn = ModWeapon.new(),
+    rover_heat = ModRoverHeat.new(),
     sup = nil,
     sup_opts = {},
     veh = nil,
@@ -2078,6 +2080,7 @@ local function reset_mission_state()
     if ST.blast then pcall(ST.blast.reset) end
     if ST.cmp then pcall(ST.cmp.reset) end
     if ST.ret then pcall(ST.ret.reset) end
+    if ST.rover_heat then ST.rover_heat.reset() end
     ST.hp_disp, ST.hp_raw, ST.hp_ghost, ST.hp_ghost_hold = -1, 1, 1, 0
     ST.bp_mob.active = false
     ST.bp_mob.kind = nil
@@ -2183,13 +2186,15 @@ local function frame(dt)
     end
     -- Stratagems updated first so Guard Dog loadout (e.g. K-9 exclusion) is known before backpack bar logic
     local sg_items, sg_n = ST.strat.update(D, m, now, CFG.only_loadout_sg ~= false, CFG.show_resupply_sg ~= false)
-    local has_k9_sg, has_ammo_dog_sg, has_c4_sg, has_supply_sg = false, false, false, false
+    local has_k9_sg, has_ammo_dog_sg, has_rover_sg, has_c4_sg, has_supply_sg = false, false, false, false, false
     for i = 1, sg_n do
         local sl = sg_items[i] and sg_items[i].slug
         if sl == 'guard_dog_k_9' then
             has_k9_sg = true
         elseif sl == 'guard_dog' or sl == 'guard_dog_breath' or sl == 'guard_dog_hot_dog' then
             has_ammo_dog_sg = true
+        elseif sl == 'guard_dog_rover' then
+            has_rover_sg = true
         elseif sl == 'c4_pack' then
             has_c4_sg = true
         elseif sl == 'supply_pack' then
@@ -2314,9 +2319,8 @@ local function frame(dt)
                         local wp = dr and type(dr.weapon) == 'table' and dr.weapon or nil
                         local rf = type(b.refills) == 'table' and b.refills or nil
                         local wh = wp and type(wp.heat) == 'table' and wp.heat or nil
-                        local wh_max = wh and tonumber(wh.max) or nil
-                        local wh_val = wh and tonumber(wh.value) or nil
-                        local is_heat = (wp ~= nil) and (wp.ammo_type == 'heat' or (wh_max ~= nil and wh_max > 0))
+                        local wh_max = wh and (tonumber(wh.max) or tonumber(wh.overheat)) or nil
+                        local wh_has_frac = wh and (tonumber(wh.frac) ~= nil or tonumber(wh.temperature) ~= nil or tonumber(wh.value) ~= nil) or false
                         local cap = wp and tonumber(wp.capacity) or nil
                         local rds = wp and tonumber(wp.rounds) or nil
                         local rf_max = rf and tonumber(rf.max) or nil
@@ -2324,7 +2328,10 @@ local function frame(dt)
                         local is_inf = (wp ~= nil) and (wp.ammo_type == 'infinite' or wp.ammo_type == 'none' or wp.ammo_type == 'charge')
                         local has_refills = (rf_max ~= nil and rf_max > 0) or (wp_mmax ~= nil and wp_mmax > 0)
                         -- Arc Guard Dog (AX/ARC-3 K-9) has no ammo bar (infinite arc, no refills); never show a bar for K-9
-                        local own_k9 = (b.owned ~= false) and has_k9_sg and (not has_ammo_dog_sg)
+                        local own_k9 = (b.owned ~= false) and has_k9_sg and (not has_ammo_dog_sg) and (not has_rover_sg)
+                        local own_rover = (b.owned ~= false) and has_rover_sg and (not has_ammo_dog_sg) and (not has_k9_sg) and (not has_refills)
+                        local is_heat = ((wp ~= nil) and (wp.ammo_type == 'heat' or (wh_max ~= nil and wh_max > 0) or wh_has_frac))
+                            or (own_rover and not is_inf)
                         local has_ammo = (not is_heat) and (not is_inf) and (not own_k9)
                             and (wp ~= nil and cap ~= nil and cap > 1 and rds ~= nil and has_refills)
                         local ent = b.entity
@@ -2332,6 +2339,7 @@ local function frame(dt)
                         if not same_ent then
                             bp_mob.dog_entity = ent
                             bp_mob.dog_kind = nil
+                            if ST.rover_heat then ST.rover_heat.reset() end
                         end
                         if is_heat then
                             bp_mob.dog_kind = 'guard_dog_heat'
@@ -2346,15 +2354,7 @@ local function frame(dt)
                             -- AX/LAS-5 Laser Guard Dog (Rover): live overheat bar
                             bp_mob.active = true
                             bp_mob.kind = 'guard_dog_heat'
-                            local hf
-                            if wh_val ~= nil and wh_max ~= nil and wh_max > 0 then
-                                hf = clamp(wh_val / wh_max, 0, 1)
-                            elseif tonumber(b.fill) ~= nil then
-                                hf = clamp(1 - tonumber(b.fill), 0, 1)
-                            else
-                                hf = 0
-                            end
-                            local locked = (wh ~= nil and (wh.locked == true or wh.locked == 1)) or (hf >= 0.98)
+                            local hf, locked = ST.rover_heat.update(D, b, dr, wp, now, eng_ok and res_age >= 0.08)
                             bp_mob.dog_heat_frac = hf
                             bp_mob.dog_heat_locked = locked
                             bp_mob.dog_docked = (dr and dr.docked == true) or false
@@ -2400,6 +2400,7 @@ local function frame(dt)
     if not is_dog_active then
         bp_mob.dog_entity = nil
         bp_mob.dog_kind = nil
+        if ST.rover_heat then ST.rover_heat.reset() end
     end
     -- Synchronize deposit backpacks from frame-rate me.backpack (Bar 3 activation deferred until evaluate() classifies pack_kind)
     if type(me) == 'table' and type(me.backpack) == 'table' then
