@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v2.9.4 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v2.9.5 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 35,
-  "Description": "简约战术 HUD v2.9.4 · 五大高开销模块无损性能优化（弹道池化与空闲降频、罗盘按时间节流、3D补给前置门控与缓存、目标血条限频与脏检查、共享实体快照缓存与载具退避）。 | Minimal Tactical HUD v2.9.4 · Lossless performance optimization across blast, compass, 3D supply, target HUD, field HUD & vehicle HUD.",
+  "Version": 36,
+  "Description": "简约战术 HUD v2.9.5 · 关闭激光护卫犬（AX/LAS-5 漫游车）背包热量条显示（佩戴激光狗时隐藏背包条，与 K-9 一致），保留 v2.9.4 五大模块无损性能优化并修复共享实体快照缓存。 | Minimal Tactical HUD v2.9.5 · Disables AX/LAS-5 Guard Dog Rover backpack bar (hidden like K-9) while keeping all v2.9.4 performance optimizations.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.4 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v2.9.5 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

@@ -1,8 +1,7 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.4'
+local VERSION = 'minimal_hud v2.9.5'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
-local ModRoverHeat = require('mods/minimal_hud/rover_heat')
 local RATE_OWNER = 'mods/minimal_hud/main'
 
 local i18n        = require('mods/minimal_hud/i18n')
@@ -181,7 +180,6 @@ local ST = {
     stam = ModStamina.new(),
     strat = ModStrat.new(),
     wpn = ModWeapon.new(),
-    rover_heat = ModRoverHeat.new(),
     sup = nil,
     sup_opts = {},
     veh = nil,
@@ -2081,7 +2079,6 @@ local function reset_mission_state()
     if ST.blast then pcall(ST.blast.reset) end
     if ST.cmp then pcall(ST.cmp.reset) end
     if ST.ret then pcall(ST.ret.reset) end
-    if ST.rover_heat then ST.rover_heat.reset() end
     ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
     ST.hp_disp, ST.hp_raw, ST.hp_ghost, ST.hp_ghost_hold = -1, 1, 1, 0
     ST.bp_mob.active = false
@@ -2209,6 +2206,7 @@ local function frame(dt)
     bp_dep.pack_kind, bp_dep.pack_tid = nil, nil
     local bp_mob = ST.bp_mob
     bp_mob.active, bp_mob.kind = false, nil
+    local wearing_guard_dog = false
     if type(D.backpacks) == 'function' then
         local packs = safe_call(D.backpacks)
         if type(packs) == 'table' then
@@ -2317,6 +2315,7 @@ local function frame(dt)
                         end
                         bp_mob.cd_left = (not bp_mob.ready and raw_rem > 0) and (raw_rem / math.max(0.25, bp_mob.hover_rate)) or 0
                     elseif bt == 'guard_dog' then
+                        wearing_guard_dog = true
                         local dr = type(b.drone) == 'table' and b.drone or nil
                         local wp = dr and type(dr.weapon) == 'table' and dr.weapon or nil
                         local rf = type(b.refills) == 'table' and b.refills or nil
@@ -2329,7 +2328,7 @@ local function frame(dt)
                         local wp_mmax = wp and tonumber(wp.mags_max) or nil
                         local is_inf = (wp ~= nil) and (wp.ammo_type == 'infinite' or wp.ammo_type == 'none' or wp.ammo_type == 'charge')
                         local has_refills = (rf_max ~= nil and rf_max > 0) or (wp_mmax ~= nil and wp_mmax > 0)
-                        -- Arc Guard Dog (AX/ARC-3 K-9) has no ammo bar (infinite arc, no refills); never show a bar for K-9
+                        -- K-9 (AX/ARC-3) & Laser Rover (AX/LAS-5) do not expose reliable bar telemetry: hide Bar 3 cleanly
                         local own_k9 = (b.owned ~= false) and has_k9_sg and (not has_ammo_dog_sg) and (not has_rover_sg)
                         local own_rover = (b.owned ~= false) and has_rover_sg and (not has_ammo_dog_sg) and (not has_k9_sg) and (not has_refills)
                         local is_heat = ((wp ~= nil) and (wp.ammo_type == 'heat' or (wh_max ~= nil and wh_max > 0) or wh_has_frac))
@@ -2341,33 +2340,15 @@ local function frame(dt)
                         if not same_ent then
                             bp_mob.dog_entity = ent
                             bp_mob.dog_kind = nil
-                            if ST.rover_heat then ST.rover_heat.reset() end
-    ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
                         end
-                        if is_heat then
-                            bp_mob.dog_kind = 'guard_dog_heat'
+                        if is_heat or own_k9 or is_inf or (not has_refills) then
+                            bp_mob.dog_kind = nil
                         elseif has_ammo then
                             bp_mob.dog_kind = 'guard_dog'
                             bp_mob.dog_cap = math.floor(cap + 0.5)
-                        elseif own_k9 or is_inf or (not has_refills) then
-                            bp_mob.dog_kind = nil
                         end
                         local dk = bp_mob.dog_kind
-                        if dk == 'guard_dog_heat' then
-                            -- AX/LAS-5 Laser Guard Dog (Rover): live overheat bar
-                            bp_mob.active = true
-                            bp_mob.kind = 'guard_dog_heat'
-                            local hf, locked = ST.rover_heat.update(D, b, dr, wp, now, eng_ok and res_age >= 0.08)
-                            bp_mob.dog_heat_frac = hf
-                            bp_mob.dog_heat_locked = locked
-                            bp_mob.dog_docked = (dr and dr.docked == true) or false
-                            bp_mob.dog_action = dr and dr.action or nil
-                            bp_mob.in_use = false
-                            bp_mob.thrust = false
-                            bp_mob.fill = hf
-                            bp_mob.low = locked or (hf >= 0.88)
-                            bp_mob.ready = not bp_mob.low
-                        elseif dk == 'guard_dog' then
+                        if dk == 'guard_dog' then
                             -- Ballistic / Fire / Gas Guard Dog: live rounds & spare backpack refills
                             bp_mob.active = true
                             bp_mob.kind = 'guard_dog'
@@ -2399,15 +2380,13 @@ local function frame(dt)
             end
         end
     end
-    local is_dog_active = bp_mob.active and (bp_mob.kind == 'guard_dog' or bp_mob.kind == 'guard_dog_heat')
+    local is_dog_active = bp_mob.active and bp_mob.kind == 'guard_dog'
     if not is_dog_active then
         bp_mob.dog_entity = nil
         bp_mob.dog_kind = nil
-        if ST.rover_heat then ST.rover_heat.reset() end
-    ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
     end
     -- Synchronize deposit backpacks from frame-rate me.backpack (Bar 3 activation deferred until evaluate() classifies pack_kind)
-    if type(me) == 'table' and type(me.backpack) == 'table' then
+    if (not wearing_guard_dog) and type(me) == 'table' and type(me.backpack) == 'table' then
         local mc, mm = tonumber(me.backpack.count), tonumber(me.backpack.max)
         if mc ~= nil and mm ~= nil and mm > 0 and (not bp_mob.active or bp_dep.active) then
             bp_dep.active = true
