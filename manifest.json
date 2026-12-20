@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v2.9.3 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v2.9.4 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 34,
-  "Description": "简约战术 HUD v2.9.3 · 修复激光护卫犬（AX/LAS-5 漫游车）热量/冷却条始终显示 0% 的问题，补全多源热量解析与客机安全本地挂载点回退。 | Minimal Tactical HUD v2.9.3 · Fixes AX/LAS-5 Guard Dog Rover heat/cooling bar stuck at 0% with multi-source heat telemetry and guest-safe local mount fallback.",
+  "Version": 35,
+  "Description": "简约战术 HUD v2.9.4 · 五大高开销模块无损性能优化（弹道池化与空闲降频、罗盘按时间节流、3D补给前置门控与缓存、目标血条限频与脏检查、共享实体快照缓存与载具退避）。 | Minimal Tactical HUD v2.9.4 · Lossless performance optimization across blast, compass, 3D supply, target HUD, field HUD & vehicle HUD.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.3 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v2.9.4 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

@@ -100,7 +100,14 @@ function Module.new(E)
     end
     local retry, battle_retry, battle_due, battle_time, battle_key = 0, 0, 0, nil, nil
     local prev_t = 0
-    local queue, kinds, units, lines = {}, {}, {}, {}
+    local queue, queue_n, kinds, units, lines = {}, 0, {}, {}, {}
+    local function clear_queue()
+        for i = 1, queue_n do
+            local s = queue[i]
+            if s then s[7] = nil end
+        end
+        queue_n = 0
+    end
     local current_camera, active_aim, D_ref = nil, nil, nil
     local cur_theme, cur_ring_style, cur_glow = 1, 2, 3
     local shared = { glow = 3, style = 1, ring_style = 2, theme = 1, huds_paint = true, debug = false }
@@ -303,9 +310,15 @@ function Module.new(E)
     end
 
     local function enqueue(x, y, z, a, b, c, color)
-        if #queue >= 4096 then return end
+        if queue_n >= 4096 then return end
         if not (finite(x) and finite(y) and finite(z) and finite(a) and finite(b) and finite(c)) then return end
-        queue[#queue + 1] = { x, y, z, a, b, c, color }
+        queue_n = queue_n + 1
+        local s = queue[queue_n]
+        if s then
+            s[1], s[2], s[3], s[4], s[5], s[6], s[7] = x, y, z, a, b, c, color
+        else
+            queue[queue_n] = { x, y, z, a, b, c, color }
+        end
     end
 
     local function engine(name, ...)
@@ -530,31 +543,78 @@ function Module.new(E)
         local ref = player_pos or camera_pos
 
         -- Source 1 (Primary): Stingray World.units_by_resource (FRESH IdString64 every scan — never cached!)
-        -- Gives exact live 3D Unit.world_position for C4 stuck on ground, walls, AND moving enemies.
-        if live(world) and W.units_by_resource and (next(c4_track) ~= nil or now >= c4_idle_next) then
-            local hash = call(method(E.IdString64, 'from_hex'), C4_CHARGE_HEX)
-            local list = hash and checked('World.units_by_resource (c4 charge)', W.units_by_resource, world, hash)
-            if type(list) ~= 'table' or next(list) == nil then
-                if next(c4_track) ~= nil then c4_track = {} end
+        -- Discovery of new C4 units is throttled at 250ms; already-tracked units update positions every frame.
+        if live(world) and W.units_by_resource then
+            local tracked_any = (next(c4_track) ~= nil)
+            if now >= c4_idle_next then
                 c4_idle_next = now + 0.25
-            else
-                local seen = {}
-                local n_live = 0
-                for _, u in pairs(list) do
-                    n_live = n_live + 1
-                    if n_live > 64 then break end
+                local hash = call(method(E.IdString64, 'from_hex'), C4_CHARGE_HEX)
+                local list = hash and checked('World.units_by_resource (c4 charge)', W.units_by_resource, world, hash)
+                if type(list) ~= 'table' or next(list) == nil then
+                    if tracked_any then c4_track = {}; tracked_any = false end
+                else
+                    local seen = {}
+                    local n_live = 0
+                    for _, u in pairs(list) do
+                        n_live = n_live + 1
+                        if n_live > 64 then break end
+                        local x, y, z = host.unit_position(u)
+                        if finite(x) and finite(y) and finite(z) then
+                            seen[u] = true
+                            local st = c4_track[u]
+                            if not st then
+                                c4_next_id = c4_next_id + 1
+                                c4_track[u] = {
+                                    id = c4_next_id, born = now,
+                                    px = x, py = y, pz = z, pt = now,
+                                    stuck = false, slow_n = 0, flat_n = 0, vz = nil,
+                                }
+                            elseif not st.stuck then
+                                local dt_u = now - st.pt
+                                if dt_u >= 0.02 then
+                                    local vx = (x - st.px) / dt_u
+                                    local vy = (y - st.py) / dt_u
+                                    local vz = (z - st.pz) / dt_u
+                                    local spd2 = vx * vx + vy * vy + vz * vz
+                                    local in_hand = player_pos ~= nil
+                                        and ((x - player_pos[1]) ^ 2 + (y - player_pos[2]) ^ 2) < 0.7225
+                                        and z > player_pos[3] + 0.65
+                                    if not in_hand then
+                                        if spd2 <= 4.0 then
+                                            st.slow_n = st.slow_n + 1
+                                        else
+                                            st.slow_n = 0
+                                        end
+                                        if st.vz ~= nil and (now - st.born) >= 0.10 then
+                                            local az = (vz - st.vz) / dt_u
+                                            if math.abs(vz) < 4.0 and az > -4.5 then
+                                                st.flat_n = st.flat_n + 1
+                                            else
+                                                st.flat_n = 0
+                                            end
+                                        end
+                                        if st.slow_n >= 2 or st.flat_n >= 2 then
+                                            st.stuck = true
+                                        end
+                                    end
+                                    st.vz = vz
+                                    st.px, st.py, st.pz, st.pt = x, y, z, now
+                                end
+                            else
+                                st.px, st.py, st.pz, st.pt = x, y, z, now
+                            end
+                        end
+                    end
+                    for u in pairs(c4_track) do
+                        if not seen[u] then c4_track[u] = nil end
+                    end
+                    tracked_any = (next(c4_track) ~= nil)
+                end
+            elseif tracked_any then
+                for u, st in pairs(c4_track) do
                     local x, y, z = host.unit_position(u)
                     if finite(x) and finite(y) and finite(z) then
-                        seen[u] = true
-                        local st = c4_track[u]
-                        if not st then
-                            c4_next_id = c4_next_id + 1
-                            c4_track[u] = {
-                                id = c4_next_id, born = now,
-                                px = x, py = y, pz = z, pt = now,
-                                stuck = false, slow_n = 0, flat_n = 0, vz = nil,
-                            }
-                        elseif not st.stuck then
+                        if not st.stuck then
                             local dt_u = now - st.pt
                             if dt_u >= 0.02 then
                                 local vx = (x - st.px) / dt_u
@@ -565,22 +625,12 @@ function Module.new(E)
                                     and ((x - player_pos[1]) ^ 2 + (y - player_pos[2]) ^ 2) < 0.7225
                                     and z > player_pos[3] + 0.65
                                 if not in_hand then
-                                    if spd2 <= 4.0 then
-                                        st.slow_n = st.slow_n + 1
-                                    else
-                                        st.slow_n = 0
-                                    end
+                                    if spd2 <= 4.0 then st.slow_n = st.slow_n + 1 else st.slow_n = 0 end
                                     if st.vz ~= nil and (now - st.born) >= 0.10 then
                                         local az = (vz - st.vz) / dt_u
-                                        if math.abs(vz) < 4.0 and az > -4.5 then
-                                            st.flat_n = st.flat_n + 1
-                                        else
-                                            st.flat_n = 0
-                                        end
+                                        if math.abs(vz) < 4.0 and az > -4.5 then st.flat_n = st.flat_n + 1 else st.flat_n = 0 end
                                     end
-                                    if st.slow_n >= 2 or st.flat_n >= 2 then
-                                        st.stuck = true
-                                    end
+                                    if st.slow_n >= 2 or st.flat_n >= 2 then st.stuck = true end
                                 end
                                 st.vz = vz
                                 st.px, st.py, st.pz, st.pt = x, y, z, now
@@ -588,11 +638,13 @@ function Module.new(E)
                         else
                             st.px, st.py, st.pz, st.pt = x, y, z, now
                         end
+                    else
+                        c4_track[u] = nil
                     end
                 end
-                for u in pairs(c4_track) do
-                    if not seen[u] then c4_track[u] = nil end
-                end
+                tracked_any = (next(c4_track) ~= nil)
+            end
+            if tracked_any then
                 for _, st in pairs(c4_track) do
                     if st.stuck then
                         local d2 = ref and ((st.px - ref[1]) ^ 2 + (st.py - ref[2]) ^ 2) or 0
@@ -751,7 +803,7 @@ function Module.new(E)
     local is_hidden = true
 
     local function hide()
-        if is_hidden and not dirty and #queue == 0 then return end
+        if is_hidden and not dirty and queue_n == 0 then return end
         is_hidden = true
         if core then
             call(core.internals.park_all)
@@ -766,7 +818,7 @@ function Module.new(E)
             checked('LineObject.dispatch (clear trajectory)', L.dispatch, world, line)
         end
         dirty = false
-        queue = {}
+        clear_queue()
         R.line_count = 0
     end
 
@@ -775,6 +827,7 @@ function Module.new(E)
         -- The engine owns the old world and its resources during teardown.
         host.Glow = nil
         world, epoch, core, battle, line, dirty = nil, nil, nil, nil, nil, false
+        clear_queue()
         queue, kinds, units, lines = {}, {}, {}, {}
         av_player, av_goid, av_next = nil, nil, 0
         lu_stamp, lu_world, lu_avatar, lu_unit, lu_units = nil, nil, nil, nil, {}
@@ -805,7 +858,7 @@ function Module.new(E)
     end
 
     local function flush()
-        if #queue == 0 then
+        if queue_n == 0 then
             if line and dirty and live(world) then
                 call(L.reset, line)
                 local z = vector(0, 0, 0)
@@ -820,8 +873,10 @@ function Module.new(E)
             lines[line] = world
         end
         L.reset(line)
-        for _, s in ipairs(queue) do
+        for i = 1, queue_n do
+            local s = queue[i]
             L.add_line(line, s[7], vector(s[1], s[2], s[3]), vector(s[4], s[5], s[6]))
+            s[7] = nil
         end
         checked('LineObject.dispatch (trajectory)', L.dispatch, world, line)
         dirty = true
@@ -829,12 +884,14 @@ function Module.new(E)
 
     local function circle_3d(p, r, color)
         if not p or not finite(r) or r <= 0 then return end
-        local prev = { p[1] + r, p[2], p[3] + 0.08 }
+        local cx, cy, cz = p[1], p[2], p[3] + 0.08
+        local px, py = cx + r, cy
+        local step = 2 * math.pi / 64
         for n = 1, 64 do
-            local a = 2 * math.pi * n / 64
-            local nxt = { p[1] + r * math.cos(a), p[2] + r * math.sin(a), p[3] + 0.08 }
-            enqueue(prev[1], prev[2], prev[3], nxt[1], nxt[2], nxt[3], color)
-            prev = nxt
+            local a = step * n
+            local nx, ny = cx + r * math.cos(a), cy + r * math.sin(a)
+            enqueue(px, py, cz, nx, ny, cz, color)
+            px, py = nx, ny
         end
     end
 
@@ -1195,7 +1252,7 @@ function Module.new(E)
             local want_allies = scope.hosting and aim.aiming == true and slot == 'support'
                 and not binding and gun_enabled('support', opts)
             if avatar or opts.nades == true then core.mdl.scan_weapons(now, session, peer, want_allies) end
-            queue = {}
+            clear_queue()
 
             local silo, pending_silo
             if not seat_context and aim.aiming == true and slot == 'support' then
@@ -1240,7 +1297,7 @@ function Module.new(E)
                     end
                 end
                 flush()
-                R.line_count = #queue
+                R.line_count = queue_n
                 R.status = 'THROW'
                 return
             end
@@ -1362,7 +1419,7 @@ function Module.new(E)
             end
             I.AIM.pts, I.AIM.L = pts, landing
 
-            queue = {}
+            clear_queue()
             core.mdl.show(gun_cand, landing, pts, c, now, dt, false)
 
             -- Far-distance theme-colored 3D fallback ring beyond game decal LOD cutoff
@@ -1382,7 +1439,7 @@ function Module.new(E)
             end
 
             flush()
-            R.line_count = #queue
+            R.line_count = queue_n
             R.status = 'DRAWING'
         end)
         if not ok then
@@ -2060,7 +2117,7 @@ function Module.create_controller(E)
         sync_subs(active == true)
         local wm = wpn_ctrl and type(wpn_ctrl.get_wm) == 'function' and wpn_ctrl.get_wm() or nil
         local sctx = active and seat_mode(me, veh_ctrl) or nil
-        inst.step(t, mission, me, wm, D, opts, opts and opts.color or 1, nil, nil, sctx, towers)
+        inst.step(t, mission, me, wm, D, opts, opts and opts.color or 1, 12, nil, sctx, towers)
     end
 
     local function reset()

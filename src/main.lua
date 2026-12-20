@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.3'
+local VERSION = 'minimal_hud v2.9.4'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local ModRoverHeat = require('mods/minimal_hud/rover_heat')
@@ -201,6 +201,7 @@ local ST = {
     ret = nil,
     ret_opts = {},
     bp_rate_cur = nil,
+    ent_cache = nil, ent_cache_at = -99, ent_cache_filt = nil,
     bp_dep = { active = false, entity = nil, count = nil, max = nil, fill = nil, pack_kind = nil, pack_tid = nil },
     cons = { valid = false, stims = 0, grens = 0, nade_slug = 'nadev_g_frag' },
     bp_mob = {
@@ -2081,6 +2082,7 @@ local function reset_mission_state()
     if ST.cmp then pcall(ST.cmp.reset) end
     if ST.ret then pcall(ST.ret.reset) end
     if ST.rover_heat then ST.rover_heat.reset() end
+    ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
     ST.hp_disp, ST.hp_raw, ST.hp_ghost, ST.hp_ghost_hold = -1, 1, 1, 0
     ST.bp_mob.active = false
     ST.bp_mob.kind = nil
@@ -2340,6 +2342,7 @@ local function frame(dt)
                             bp_mob.dog_entity = ent
                             bp_mob.dog_kind = nil
                             if ST.rover_heat then ST.rover_heat.reset() end
+    ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
                         end
                         if is_heat then
                             bp_mob.dog_kind = 'guard_dog_heat'
@@ -2401,6 +2404,7 @@ local function frame(dt)
         bp_mob.dog_entity = nil
         bp_mob.dog_kind = nil
         if ST.rover_heat then ST.rover_heat.reset() end
+    ST.ent_cache, ST.ent_cache_at, ST.ent_cache_filt = nil, -99, nil
     end
     -- Synchronize deposit backpacks from frame-rate me.backpack (Bar 3 activation deferred until evaluate() classifies pack_kind)
     if type(me) == 'table' and type(me.backpack) == 'table' then
@@ -2415,14 +2419,26 @@ local function frame(dt)
     end
 
     -- Single static D.entities() fetch (Data Hub 0.7.0) shared by Vehicle HUD fallback & 3D Field Entities HUD
+    -- Throttled snapshot (12 Hz) and skipped on foot when 3D Field HUD is off.
     local field_ents = nil
     local want_field = (CFG.field_on ~= false) and (CFG.field_sentry_on ~= false or CFG.field_veh_on ~= false or CFG.field_turret_on ~= false)
     local want_veh_fb = (CFG.veh_on ~= false or CFG.mech_on ~= false)
+        and ((ST.veh and type(ST.veh.is_seated) == 'function' and ST.veh.is_seated())
+            or (type(me) == 'table' and type(me.weapon) == 'table' and me.weapon.slot == nil))
     if (want_field or want_veh_fb) and type(D.entities) == 'function' then
         local filt = want_field
             and ((CFG.field_turret_on ~= false) and ENT_FILTER_ALL or ENT_FILTER_FRIENDLY)
             or ENT_FILTER_VEH
-        field_ents = safe_call(D.entities, filt)
+        if ST.ent_cache_filt == filt and (now - ST.ent_cache_at) < 0.08 then
+            field_ents = ST.ent_cache
+        else
+            field_ents = safe_call(D.entities, filt)
+            ST.ent_cache = field_ents
+            ST.ent_cache_at = now
+            ST.ent_cache_filt = filt
+        end
+    else
+        ST.ent_cache, ST.ent_cache_filt = nil, nil
     end
 
     -- 0. Auto Grenade / Throwable Icon Detector (v1.8, locks on drop/throw -> 0 us steady state)

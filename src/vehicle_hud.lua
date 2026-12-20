@@ -885,8 +885,8 @@ function M.new(E)
             st.wv_next = 0
             st.owned_next = 0
         end
-        if now < st.read_next and st.bound_key then return end
-        st.read_next = now + 0.05
+        if now < st.read_next then return end
+        st.read_next = now + (st.bound_key and 0.05 or 0.25)
 
         -- Live reference point: Helldiver unit (if near live camera), else camera orbit pivot (camera + forward * 4.5m)
         local aim = opts and opts.aim or nil

@@ -607,6 +607,10 @@ function M.new(E)
         ghost_hp = -1,
         ghost_hold = 0,
         shown = false,
+        draw_sig = nil,
+        draw_at = -99,
+        marks_poll_at = -99,
+        marks_prev_on = nil,
     }
 
     local col_pool, col_n = {}, 0
@@ -932,6 +936,13 @@ function M.new(E)
     local function sync_marks(D, now)
         local cur = st.tgt
         local enabled = st.marks_on and type(D) == 'table' and type(D.marks) == 'function'
+        local toggled = (st.marks_prev_on ~= enabled)
+        st.marks_prev_on = enabled
+        if enabled and not toggled and (not cur or not cur.dead_at)
+           and st.marks_poll_at and (now - st.marks_poll_at) < 0.048 then
+            return
+        end
+        st.marks_poll_at = now
         local list = enabled and safe_call(D.marks) or nil
         if type(list) == 'table' then
             st.marks_at = now
@@ -1112,6 +1123,8 @@ function M.new(E)
     local function clear(canvas)
         if st.shown and canvas then safe_call(canvas.clear, canvas) end
         st.shown = false
+        st.draw_sig = nil
+        st.draw_at = -99
         st.sx, st.sy = nil, nil
     end
 
@@ -1119,6 +1132,10 @@ function M.new(E)
         st.epoch = ep
         st.tgt = nil
         st.sx, st.sy = nil, nil
+        st.draw_sig = nil
+        st.draw_at = -99
+        st.marks_poll_at = -99
+        st.marks_prev_on = nil
         st.disp_hp, st.ghost_hp, st.ghost_hold = -1, -1, 0
         st.boom = {}
         st.boom_i = 0
@@ -1329,11 +1346,25 @@ function M.new(E)
             st.ghost_hp = st.disp_hp
         end
 
+        local df = clamp(st.disp_hp, 0, 1)
+        local gf = clamp(st.ghost_hp, 0, 1)
+        local dist_r = (t.dist and t.dist >= 1 and t.dist < 999) and math.floor(t.dist + 0.5) or 0
+        local z_sig = zinfo and string.format('%s:%d:%d:%d',
+            is_en and (zinfo.en or '') or (zinfo.zh or ''),
+            zinfo.destroyed and 1 or 0,
+            math.floor((zinfo.hp or 0) + 0.5),
+            math.floor((zinfo.max or 1) + 0.5)) or ''
+        local draw_sig = string.format('%s|%d|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%s|%d',
+            tostring(t.id or ''), px, py, math.floor(bar_w + 0.5), sc,
+            dead and 1 or 0, tier or 0, t.marked and 1 or 0,
+            math.floor(df * 400 + 0.5), math.floor(gf * 400 + 0.5),
+            math.floor((t.hp or 0) + 0.5), math.floor((t.max or 1) + 0.5),
+            dist_r, z_sig, is_en and 1 or 0)
+        if st.shown and st.draw_sig == draw_sig and (now - st.draw_at) < 0.9 then return end
+
         st.shown = true
         canvas:begin()
         do
-            local df = clamp(st.disp_hp, 0, 1)
-            local gf = clamp(st.ghost_hp, 0, 1)
             local fw = bar_w * df
             local gw = bar_w * gf
             local fill_rgb = dead and COL.DIMRED or COL.DANGER
@@ -1421,6 +1452,8 @@ function M.new(E)
         canvas:text(hp_s, px + bar_w + 1, sub_y + 1, set_txt_opt(sub_sz, COL.SHADOW, 120, 'right', nil))
         canvas:text(hp_s, px + bar_w, sub_y, set_txt_opt(sub_sz, COL.MUTED, dead and 145 or 220, 'right', nil))
         canvas:finish()
+        st.draw_sig = draw_sig
+        st.draw_at = now
     end
 
     return {

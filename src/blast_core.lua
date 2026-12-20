@@ -1190,7 +1190,16 @@ local function arc(c, h, b, aim, len, vel, exact)
   local vx, vy, vz = dx * b.v, dy * b.v, dz * b.v
   if b.inherit and vel then vx, vy, vz = vx + vel[1], vy + vel[2], vz + vel[3] end
   local x, y, z, t, s = x0, y0, z0, 0, 0
-  local pts = { { x, y, z, 0, 0 } }
+  if not ME._arc_pool then ME._arc_pool, ME._arc_nodes, ME._arc_idx = { {}, {} }, { {}, {} }, 0 end
+  ME._arc_idx = (ME._arc_idx % 2) + 1
+  local pts = ME._arc_pool[ME._arc_idx]
+  local nodes = ME._arc_nodes[ME._arc_idx]
+  local old_n = #pts
+  local n = 1
+  local p1 = nodes[1]
+  if p1 then p1[1], p1[2], p1[3], p1[4], p1[5] = x, y, z, 0, 0
+  else p1 = { x, y, z, 0, 0 }; nodes[1] = p1 end
+  pts[1] = p1
   local next_pt = POINT_EVERY
   local life = b.life or NO_LIFE
   local bottom = min(ME.z or c.z - 1.7, aim and aim[3] or math.huge) - DEEPEST
@@ -1211,11 +1220,22 @@ local function arc(c, h, b, aim, len, vel, exact)
     s = s + sqrt((nx - x) ^ 2 + (ny - y) ^ 2 + (nz - z) ^ 2)
     x, y, z, t = nx, ny, nz, t + dt
     if s >= next_pt then
-      pts[#pts + 1] = { x, y, z, t, s }
+      n = n + 1
+      local pn = nodes[n]
+      if pn then pn[1], pn[2], pn[3], pn[4], pn[5] = x, y, z, t, s
+      else pn = { x, y, z, t, s }; nodes[n] = pn end
+      pts[n] = pn
       next_pt = s + (s < FAR_AT and POINT_EVERY or POINT_FAR)
     end
   end
-  if pts[#pts][4] < t then pts[#pts + 1] = { x, y, z, t, s } end
+  if pts[n][4] < t then
+    n = n + 1
+    local pn = nodes[n]
+    if pn then pn[1], pn[2], pn[3], pn[4], pn[5] = x, y, z, t, s
+    else pn = { x, y, z, t, s }; nodes[n] = pn end
+    pts[n] = pn
+  end
+  for i = n + 1, old_n do pts[i] = nil end
   return pts, ends
 end
 -- your velocity, from where your Helldiver was over the last 0.25 s (nil until known)

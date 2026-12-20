@@ -653,6 +653,7 @@ function M.new(E)
         next_as_t = 0,
         next_lk_t = 0,
         next_logic_t = 0,
+        next_scan_t = 0,
 
         sh_key = '',
         ui_key = '',
@@ -663,6 +664,7 @@ function M.new(E)
         txt_pool = {}, txt_n = 0,
         placed = {},
         edge_l = {}, edge_r = {},
+        vis_buf = {}, all_buf = {}, mk_pool = {}, kb_buf = {}, draw_vis_buf = {}, sq_buf = {},
         err_logged = false,
     }
 
@@ -775,6 +777,7 @@ function M.new(E)
         ST.next_as_t = 0
         ST.next_lk_t = 0
         ST.next_logic_t = 0
+        ST.next_scan_t = 0
     end
 
     local function mark_cleared(now, x, y)
@@ -828,9 +831,11 @@ function M.new(E)
         tbl[o.as] = true
     end
 
-    -- Step 1: Sliced local World.units_by_resource sweep (8 hashes / frame -> full catalog ~0.25s)
+    -- Step 1: Time-paced sliced local World.units_by_resource sweep (8 hashes / 40ms -> decoupled from FPS)
     local function step_unit_scan(now, world)
         if not (FN.w_ubr and FN.id_hex and FN.u_wpos) then return end
+        if now < ST.next_scan_t then return end
+        ST.next_scan_t = now + 0.04
         local total = #UOBJ_KEYS
         local n_slice = 8
         local idx = ST.scan_idx
@@ -1506,7 +1511,8 @@ function M.new(E)
     end
 
     local function collect_markers(ox, oy, oz, heading_raw, cx, span, ppd, opts)
-        local all = {}
+        local all = ST.all_buf
+        for k = 1, #all do all[k] = nil end
         local uo_list, gs_list = ST.base_out, ST.gs_pois
         for i = 1, #uo_list do all[#all + 1] = uo_list[i] end
         for i = 1, #gs_list do
@@ -1554,9 +1560,11 @@ function M.new(E)
         local ext_mode  = tonumber(opts.ext_mode) or 1
         local show_base = (opts.show_bases ~= false)
 
-        local vis, edge_l, edge_r = {}, ST.edge_l, ST.edge_r
+        local vis, edge_l, edge_r = ST.vis_buf, ST.edge_l, ST.edge_r
+        for k = 1, #vis do vis[k] = nil end
         for k = 1, #edge_l do edge_l[k] = nil end
         for k = 1, #edge_r do edge_r[k] = nil end
+        local mk_pool, mk_n = ST.mk_pool, 0
 
         for i = 1, #all do
             local p = all[i]
@@ -1577,11 +1585,12 @@ function M.new(E)
                     if dx * dx + dy * dy > 0.25 then
                         local dist = (oz and not p.flat and p.z) and dist3(ox, oy, oz, p.x, p.y, p.z) or math.sqrt(dx * dx + dy * dy)
                         local rel = (math.deg(math.atan2(dx, dy)) - heading_raw + 540) % 360 - 180
-                        local e = {
-                            p = p, d = dist, rel = rel, sx = cx + rel * ppd,
-                            tier = p.tier, icon = p.icon, cat = p.cat, slot = p.slot,
-                            locked = p.locked, marked = marked_ob[p],
-                        }
+                        mk_n = mk_n + 1
+                        local e = mk_pool[mk_n]
+                        if not e then e = {}; mk_pool[mk_n] = e end
+                        e.p, e.d, e.rel, e.sx = p, dist, rel, cx + rel * ppd
+                        e.tier, e.icon, e.cat, e.slot = p.tier, p.icon, p.cat, p.slot
+                        e.locked, e.marked = p.locked, marked_ob[p]
                         e.pr = marker_prio(e)
                         if math.abs(rel) <= span then
                             vis[#vis + 1] = e
@@ -1751,32 +1760,46 @@ function M.new(E)
 
         local vis, edge_l, edge_r = collect_markers(ox, oy, oz, heading_raw, cx, span, ppd, opts)
 
-        local flashes, fl_keep = ST.flashes, {}
+        local flashes = ST.flashes
+        local fl_w = 0
         for i = 1, #flashes do
-            if (now - flashes[i].t) < 2.5 then fl_keep[#fl_keep + 1] = flashes[i] end
+            local fl = flashes[i]
+            if (now - fl.t) < 2.5 then
+                fl_w = fl_w + 1
+                if fl_w ~= i then flashes[fl_w] = fl end
+            end
         end
-        ST.flashes = fl_keep
+        for i = fl_w + 1, #flashes do flashes[i] = nil end
 
-        local kb = { math.floor(h_disp * 6 + 0.5), math.floor(y), math.floor(mast_a * 50),
-                     (#fl_keep > 0) and tostring(math.floor(now * 10)) or '0', #vis, #edge_l, #edge_r }
+        local kb = ST.kb_buf
+        local kb_n = 7
+        kb[1] = math.floor(h_disp * 6 + 0.5)
+        kb[2] = math.floor(y)
+        kb[3] = math.floor(mast_a * 50)
+        kb[4] = (fl_w > 0) and tostring(math.floor(now * 10)) or '0'
+        kb[5] = #vis
+        kb[6] = #edge_l
+        kb[7] = #edge_r
         for i = 1, math.min(#vis, 8) do
             local e = vis[i]
-            kb[#kb + 1] = math.floor(e.sx * 2 + 0.5)
-            kb[#kb + 1] = fmt_dist(e.d)
-            kb[#kb + 1] = e.icon or ''
-            kb[#kb + 1] = e.locked and 'L' or ''
+            kb[kb_n + 1] = math.floor(e.sx * 2 + 0.5)
+            kb[kb_n + 2] = fmt_dist(e.d)
+            kb[kb_n + 3] = e.icon or ''
+            kb[kb_n + 4] = e.locked and 'L' or ''
+            kb_n = kb_n + 4
         end
-        if #edge_l > 0 then kb[#kb + 1] = 'L' .. #edge_l .. fmt_dist(edge_l[1].d) end
-        if #edge_r > 0 then kb[#kb + 1] = 'R' .. #edge_r .. fmt_dist(edge_r[1].d) end
+        if #edge_l > 0 then kb_n = kb_n + 1; kb[kb_n] = 'L' .. #edge_l .. fmt_dist(edge_l[1].d) end
+        if #edge_r > 0 then kb_n = kb_n + 1; kb[kb_n] = 'R' .. #edge_r .. fmt_dist(edge_r[1].d) end
         if opts.show_mates and type(players) == 'table' then
             for i = 1, #players do
                 local pl = players[i]
                 if type(pl) == 'table' and not pl.is_local and pl.life ~= 'dead' and type(pl.position) == 'table' and finite(pl.position.x) then
-                    kb[#kb + 1] = string.format('M%d:%d:%d', i, math.floor(pl.position.x * 0.5), math.floor(pl.position.y * 0.5))
+                    kb_n = kb_n + 1
+                    kb[kb_n] = string.format('M%d:%d:%d', i, math.floor(pl.position.x * 0.5), math.floor(pl.position.y * 0.5))
                 end
             end
         end
-        local dkey = table.concat(kb, ':')
+        local dkey = table.concat(kb, ':', 1, kb_n)
         if ST.sh_key == dkey and ST.ui_key == dkey then return end
 
         ST.sh_key, ST.ui_key = dkey, dkey
@@ -1787,8 +1810,8 @@ function M.new(E)
         local ic_cy = y - 11.5 * sc
         local dist_y = ic_cy - ic_sz * 0.5 - d_sz - 1.5 * sc
 
-        local placed, draw_vis, n_placed = ST.placed, {}, 0
-        for k = 1, #placed do placed[k] = nil end
+        local placed, draw_vis, n_placed = ST.placed, ST.draw_vis_buf, 0
+        for k = 1, #draw_vis do draw_vis[k] = nil end
         for i = 1, #vis do
             if n_placed >= 7 then break end
             local e = vis[i]
@@ -1797,19 +1820,21 @@ function M.new(E)
             local half = math.max(ic_sz * s_mul * 0.55, est_tw(fmt_dist(e.d), d_sz) * 0.5) + 4 * sc
             if e.marked then half = math.max(half, ic_sz * s_mul * 0.85) end
             local free = true
-            for j = 1, #placed do
+            for j = 1, n_placed do
                 if math.abs(placed[j].sx - e.sx) < (placed[j].half + half) then free = false; break end
             end
             if free then
                 n_placed = n_placed + 1
-                placed[n_placed] = { sx = e.sx, half = half }
+                local pl_slot = placed[n_placed]
+                if pl_slot then pl_slot.sx, pl_slot.half = e.sx, half
+                else placed[n_placed] = { sx = e.sx, half = half } end
                 e.s_mul = s_mul
                 draw_vis[#draw_vis + 1] = e
             end
         end
 
         draw_shapes(cv_sh, sc, cx, y, hw, span, ppd, h_disp, mast_a, back_a, ic_sz, ic_cy, draw_vis, edge_l, edge_r, players, ox, oy, heading_raw, opts)
-        draw_ui(cv_ui, now, sc, cx, y, hw, span, ppd, h_disp, mast_a, ic_sz, ic_cy, d_sz, c_sz, dist_y, draw_vis, edge_l, edge_r, fl_keep, ox, oy, heading_raw, opts)
+        draw_ui(cv_ui, now, sc, cx, y, hw, span, ppd, h_disp, mast_a, ic_sz, ic_cy, d_sz, c_sz, dist_y, draw_vis, edge_l, edge_r, flashes, ox, oy, heading_raw, opts)
     end
 
     local function step_body(now, mis, me, aim, players, opts)
@@ -1860,16 +1885,21 @@ function M.new(E)
         end
         ST.px, ST.py = ox, oy
 
-        -- Build squad positions table for gone & dwell completion checks
-        local sq = { { ox, oy } }
+        -- Build squad positions table (reused buffer) for gone & dwell completion checks
+        local sq = ST.sq_buf
+        local sq_n = 1
+        if sq[1] then sq[1][1], sq[1][2] = ox, oy else sq[1] = { ox, oy } end
         if type(players) == 'table' then
             for i = 1, #players do
                 local p = players[i]
                 if type(p) == 'table' and not p.is_local and p.life ~= 'dead' and type(p.position) == 'table' and finite(p.position.x) then
-                    sq[#sq + 1] = { p.position.x, p.position.y }
+                    sq_n = sq_n + 1
+                    if sq[sq_n] then sq[sq_n][1], sq[sq_n][2] = p.position.x, p.position.y
+                    else sq[sq_n] = { p.position.x, p.position.y } end
                 end
             end
         end
+        for i = sq_n + 1, #sq do sq[i] = nil end
         ST.sq_pos = sq
 
         -- Safe engine probing (strictly gated after landing settle & never while dead/dropping)

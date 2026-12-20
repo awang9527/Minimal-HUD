@@ -62,7 +62,7 @@ local TINT = {
 }
 
 local POD_R2 = 2.5 * 2.5
-local FULL_SLICE = 600
+local FULL_SLICE = 140
 local CAM_SLICE = 500
 
 function M.new(E)
@@ -97,10 +97,11 @@ function M.new(E)
     local ST = {
         world = nil, epoch = nil, live_world = nil,
         cv_last = nil, gui_dirty = false, last_key = nil, last_draw_at = -99,
-        key_buf = {}, items = {}, vis_slice = {},
+        key_buf = {}, items = {}, item_pool = {}, vis_slice = {},
+        dbg_cache = {}, dbg_cache_n = 0,
         col_pool = {}, col_n = 0, opt_pool = {}, opt_n = 0, txt_pool = {}, txt_n = 0,
         next_scan = 0, prev_t = 0, fade_cur = 1.0,
-        scan_mode = 'ubr', ubr_empty = 0, next_full_probe = 0, full_job = nil,
+        scan_mode = 'ubr', ubr_empty = 0, next_full_probe = 0, next_ubr_retry = 0, full_job = nil,
         pod_st = {}, loose_list = {}, disc_list = {},
         cam_unit = nil, cam_job = nil, cam_retry = 0, cam_wait = 0.5, cam_miss = 0,
         cam_ok = false, cam_pos = { 0, 0, 0 }, cam_fwd = { 0, 1, 0 }, cam_has_fwd = false, cam_obj = nil,
@@ -208,7 +209,8 @@ function M.new(E)
         clear_gui()
         ST.pod_st, ST.loose_list, ST.disc_list = {}, {}, {}
         ST.full_job, ST.next_scan = nil, 0
-        ST.ubr_empty, ST.next_full_probe, ST.scan_mode = 0, 0, 'ubr'
+        ST.ubr_empty, ST.next_full_probe, ST.next_ubr_retry, ST.scan_mode = 0, 0, 0, 'ubr'
+        ST.dbg_cache, ST.dbg_cache_n = {}, 0
         ST.cam_unit, ST.cam_job, ST.cam_retry, ST.cam_wait, ST.cam_miss = nil, nil, 0, 0.5, 0
         ST.cam_ok, ST.cam_has_fwd, ST.cam_obj = false, false, nil
         ST.cam_updated_at = -1e9
@@ -413,11 +415,24 @@ function M.new(E)
             local u = j.units[i]
             if u and (not FN.u_alive or call(FN.u_alive, u) == true) then
                 local dn = call(FN.u_dname, u)
-                local k = dn and classify_dbg(dn)
-                if not k and dn then
-                    local lo = tostring(dn):lower()
-                    for hex, k2 in pairs(KIND_BY_HEX) do
-                        if lo:find(hex, 1, true) then k = k2; break end
+                local k = nil
+                if dn ~= nil then
+                    local cached = ST.dbg_cache[dn]
+                    if cached ~= nil then
+                        k = cached or nil
+                    else
+                        k = classify_dbg(dn)
+                        if not k then
+                            local lo = tostring(dn):lower()
+                            for hex, k2 in pairs(KIND_BY_HEX) do
+                                if lo:find(hex, 1, true) then k = k2; break end
+                            end
+                        end
+                        if ST.dbg_cache_n >= 1024 then
+                            ST.dbg_cache, ST.dbg_cache_n = {}, 0
+                        end
+                        ST.dbg_cache[dn] = k or false
+                        ST.dbg_cache_n = ST.dbg_cache_n + 1
                     end
                 end
                 if k then
@@ -487,7 +502,17 @@ function M.new(E)
         elseif now >= ST.next_scan then
             ST.next_scan = now + 0.90
             if ST.scan_mode == 'full' then
-                scan_full_step()
+                if now >= ST.next_ubr_retry then
+                    ST.next_ubr_retry = now + 15.0
+                    if scan_ubr() then
+                        ST.scan_mode = 'ubr'
+                        ST.ubr_empty = 0
+                    else
+                        scan_full_step()
+                    end
+                else
+                    scan_full_step()
+                end
             else
                 if scan_ubr() then
                     ST.ubr_empty = 0
@@ -496,14 +521,21 @@ function M.new(E)
                     if ST.ubr_empty >= 3 and now >= ST.next_full_probe then
                         ST.next_full_probe = now + 10.0
                         scan_full_step()
-                        if (#ST.pod_st + #ST.loose_list + #ST.disc_list) > 0 then ST.scan_mode = 'full' end
+                        if (#ST.pod_st + #ST.loose_list + #ST.disc_list) > 0 then
+                            ST.scan_mode = 'full'
+                            ST.next_ubr_retry = now + 15.0
+                        end
                     end
                 end
             end
         end
 
+        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
+        if ST.gui_dirty and ST.last_draw_at and (now - ST.last_draw_at) < min_dt then return end
+
         local items = ST.items
         for k = 1, #items do items[k] = nil end
+        local item_pool = ST.item_pool
         local n_items = 0
 
         local function consider(rec, kind, boxes)
@@ -516,11 +548,12 @@ function M.new(E)
             local d = math.sqrt(dx * dx + dy * dy + dz * dz)
             if d < 1.2 or d > max_r then return end
             n_items = n_items + 1
-            items[n_items] = {
-                x = x, y = y, z = z + (kind == 'pod' and 1.15 or 0.35),
-                d = d, max_r = max_r, kind = kind, boxes = boxes or 0,
-                prio = (kind == 'pod' or kind == 'loose') and 1 or 2,
-            }
+            local it = item_pool[n_items]
+            if not it then it = {}; item_pool[n_items] = it end
+            it.x, it.y, it.z = x, y, z + (kind == 'pod' and 1.15 or 0.35)
+            it.d, it.max_r, it.kind, it.boxes = d, max_r, kind, boxes or 0
+            it.prio = (kind == 'pod' or kind == 'loose') and 1 or 2
+            items[n_items] = it
         end
 
         for i = 1, #ST.pod_st do
@@ -571,9 +604,6 @@ function M.new(E)
 
         if n_vis == 0 then clear_gui(cv); return end
 
-        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
-        if ST.gui_dirty and ST.last_draw_at and (now - ST.last_draw_at) < min_dt then return end
-
         local kb = ST.key_buf
         for i = 1, n_vis do
             local it = vis[i]
@@ -583,9 +613,9 @@ function M.new(E)
         end
         for i = n_vis + 1, #kb do kb[i] = nil end
         local key = tostring(sc) .. '|' .. table.concat(kb, ';')
+        ST.last_draw_at = now
         if key == ST.last_key and ST.gui_dirty then return end
         ST.last_key = key
-        ST.last_draw_at = now
         ST.col_n, ST.opt_n, ST.txt_n = 0, 0, 0
 
         cv:begin()

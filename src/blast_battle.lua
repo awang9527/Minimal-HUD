@@ -4225,32 +4225,45 @@ function Menu.mark_step()
   if weapon_log then weapon_log('%s', line) end
   U.notice('Marked ' .. m.n, 1, 235, 235, 235)
 end
-local pending={}
+local pending,pending_n={},0
 local line,used=nil,false
+local function clear_pending()
+ for i=1,pending_n do
+  local p=pending[i]
+  if p then p[7]=nil end
+ end
+ pending_n=0
+end
 chef.line=function(x,y,z,a,b,c,color)
- if #pending<4096 then pending[#pending+1]={x,y,z,a,b,c,color}end
+ if pending_n>=4096 then return end
+ pending_n=pending_n+1
+ local p=pending[pending_n]
+ if p then p[1],p[2],p[3],p[4],p[5],p[6],p[7]=x,y,z,a,b,c,color
+ else pending[pending_n]={x,y,z,a,b,c,color} end
 end
 local function flush()
- if #pending==0 and not used then return end
+ if pending_n==0 and not used then return end
  local w=chef.world()
  if not line then line=chef.call('World.create_line_object',w,false)end
  if not line then return end
  chef.call('LineObject.reset',line)
- for _,p in ipairs(pending)do
+ for i=1,pending_n do
+  local p=pending[i]
   chef.call('LineObject.add_line',line,p[7],chef.call('Vector3',p[1],p[2],p[3]),chef.call('Vector3',p[4],p[5],p[6]))
+  p[7]=nil
  end
- if #pending==0 then
+ if pending_n==0 then
   local z=chef.call('Vector3',0,0,0)
   chef.call('LineObject.add_line',line,chef.color(0,0,0,0),z,z)
  end
  chef.call('LineObject.dispatch',w,line)
- used=#pending>0
+ used=pending_n>0
 end
 function M.clear()
  cfg.towers, cfg.tower_player = nil, nil
  cfg.c4_zones, cfg.c4_player, cfg.c4_inner = nil, nil, true
  cfg.silo_zones, cfg.silo_player, cfg.silo_inner = nil, nil, true
- pending={};hide();pending={};flush()
+ clear_pending();hide();clear_pending();flush()
  Enemy.reset();Track.reset();Net.reset();Zones.reset();Mission.reset()
 end
 function M.update(dt,options)
@@ -4280,7 +4293,7 @@ function M.update(dt,options)
  cfg.theme=options.theme or 1
  cfg.glow=options.glow or 3
  cfg.style=(cfg.ring_style == 3) and 2 or 1
- pending={}
+ clear_pending()
  blast_update(dt)
  flush()
 end

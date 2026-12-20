@@ -230,8 +230,10 @@ function M.new()
         prev_t = 0,
         fade_cur = 1.0,
         items = {},
+        item_pool = {},
         vis = {},
         key_buf = {},
+        hex_cache = {}, hex_cache_n = 0,
         col_pool = {}, col_n = 0,
         txt_pool = {}, txt_n = 0,
     }
@@ -317,11 +319,14 @@ function M.new()
             return
         end
 
+        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
+        if ST.gui_dirty and (now - ST.last_draw_at) < min_dt then return end
+
         local max_r_friendly = clamp(tonumber(opts.range_friendly) or 75, 20, 160)
         local max_r_turret = clamp(tonumber(opts.range_turret) or 80, 30, 160)
         local is_en = (opts.lang == 2)
 
-        local items = ST.items
+        local items, item_pool = ST.items, ST.item_pool
         for k = 1, #items do items[k] = nil end
         local n_items = 0
 
@@ -329,7 +334,19 @@ function M.new()
             local x = ents[i]
             if type(x) == 'table' and type(x.position) == 'table' and finite(x.position.x) then
                 local kind = x.kind
-                local hx = norm_hex(x.type)
+                local raw_t = x.type
+                local hx = nil
+                if raw_t ~= nil then
+                    local ch = ST.hex_cache[raw_t]
+                    if ch ~= nil then
+                        hx = ch or nil
+                    else
+                        hx = norm_hex(raw_t)
+                        if ST.hex_cache_n >= 256 then ST.hex_cache, ST.hex_cache_n = {}, 0 end
+                        ST.hex_cache[raw_t] = hx or false
+                        ST.hex_cache_n = ST.hex_cache_n + 1
+                    end
+                end
                 local alive = (x.life ~= 'dead') and (x.health == nil or x.health > 0)
                 if alive and (not hx or not SKIP_HEX[hx]) then
                     local want = false
@@ -366,14 +383,15 @@ function M.new()
                             end
                             local ammo_info = (kind ~= 'enemy_turret') and extract_ammo_info(x) or nil
                             n_items = n_items + 1
-                            items[n_items] = {
-                                kind = kind,
-                                label = label_for(x, is_en),
-                                x = px, y = py, z = pz + z_off,
-                                d = d, max_r = max_r, prio = prio,
-                                hp_frac = hf,
-                                ammo = ammo_info,
-                            }
+                            local it = item_pool[n_items]
+                            if not it then it = {}; item_pool[n_items] = it end
+                            it.kind = kind
+                            it.label = label_for(x, is_en)
+                            it.x, it.y, it.z = px, py, pz + z_off
+                            it.d, it.max_r, it.prio = d, max_r, prio
+                            it.hp_frac = hf
+                            it.ammo = ammo_info
+                            items[n_items] = it
                         end
                     end
                 end
@@ -428,9 +446,6 @@ function M.new()
 
         if n_vis == 0 then clear_gui(cv); return end
 
-        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
-        if ST.gui_dirty and (now - ST.last_draw_at) < min_dt then return end
-
         local kb = ST.key_buf
         for i = 1, n_vis do
             local it = vis[i]
@@ -442,9 +457,9 @@ function M.new()
         end
         for i = n_vis + 1, #kb do kb[i] = nil end
         local key = tostring(sc) .. '|' .. (is_en and 'E' or 'Z') .. '|' .. table.concat(kb, ';')
+        ST.last_draw_at = now
         if key == ST.last_key and ST.gui_dirty then return end
         ST.last_key = key
-        ST.last_draw_at = now
         ST.col_n, ST.txt_n = 0, 0
 
         local s = sc or 1.0
