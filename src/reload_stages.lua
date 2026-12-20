@@ -48,13 +48,14 @@ function M.clear(out)
     out.stage_saved_frac, out.stage_rem_sec = nil, nil
 end
 
-function M.publish(out, stage, paused, speed)
+function M.publish(out, stage, paused, speed, live_rem)
+    if stage.is_shell then return end
     local frac = paused and stage.saved or stage.progress
     out.stage_marks, out.stage_total = stage.marks, #stage.marks + 1
     out.stage_active = paused and 'paused' or 'reloading'
     out.stage_saved_frac = stage.saved
     out.stage_idx = M.stage_from_frac(stage.marks, frac) - (paused and 1 or 0)
-    out.stage_rem_sec = math.max(0.1, stage.duration * (1 - frac) / speed)
+    out.stage_rem_sec = paused and math.max(0.2, stage.duration * (1 - stage.saved) / math.max(0.4, speed)) or live_rem
 end
 
 function M.format_label(out)

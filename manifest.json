@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v2.9.0 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v2.9.1 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 31,
-  "Description": "简约战术 HUD v2.9.0 · 分段换弹刻度与续接计时、后台散热余温条及精简、标准、全功能三种游戏内预设。 | Minimal Tactical HUD v2.9.0 · Reload checkpoints and resume timers, stowed weapon cooling and Lite, Standard and Full in-game presets.",
+  "Version": 32,
+  "Description": "简约战术 HUD v2.9.1 · 修复栓动武器误报、分段换弹续接与逐发装填进度，倒计时同步实时动画。 | Minimal Tactical HUD v2.9.1 · Fixes false bolt-cycle prompts, interrupted reload checkpoints and per-shell progress. Timers follow live animations.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.0 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v2.9.1 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

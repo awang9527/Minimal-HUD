@@ -505,7 +505,7 @@ local WM_RELOAD_DUR = {
     ['2ddd091d'] = { 2.80, 2.80 }, -- TX-41 Sterilizer
     ['f2c595ea'] = { 2.80, 3.20 }, -- 40-K Meltagun
     -- Primaries
-    ['15ae0889'] = { 2.40, 3.40 }, -- R-36 Eruptor
+    ['15ae0889'] = { 2.40, 4.45 }, -- R-36 Eruptor
     ['eb38d34e'] = { 2.40, 3.30 }, -- CB-9 Exploding Crossbow
     ['82a8d3c2'] = { 2.80, 3.50 }, -- JAR-5 Dominator
     ['ba161726'] = { 2.40, 3.20 }, -- PLAS-101 Purifier
@@ -725,9 +725,9 @@ local function make_reload_anim_reader()
     end
 end
 
-local function estimate_reload_dur(tid, ent, slot, cap, ammo_type, is_heat_bar, dur_empty, phase0, learned)
+local function estimate_reload_dur(tid, ent, slot, cap, ammo_type, is_heat_bar, dur_empty, learned)
     local wid = tid or (tostring(slot or '?') .. ':' .. tostring(cap or 0) .. ':' .. (is_heat_bar and 'H' or tostring(ammo_type or 'B')))
-    local suf = ((phase0 and phase0 ~= 0) and (':P' .. tostring(phase0)) or '') .. (dur_empty and ':E' or ':T')
+    local suf = dur_empty and ':E' or ':T'
     local key = wid .. suf
     local ent_key = (ent ~= nil) and ('E:' .. tostring(ent) .. suf) or nil
     if learned[key] then return learned[key], key, ent_key end
@@ -769,13 +769,13 @@ function M.new()
         rld = {
             active = false, entity = nil, slot = nil, start_t = 0,
             start_rounds = 0, start_heat = nil, cap = 0, dur = 2.1, base_dur = 2.1, spd = 1.0,
-            key = nil, ent_key = nil, shell_key = nil, tid_bound = false, phase0 = 0, dur_empty = false, ammo_type = nil,
+            key = nil, ent_key = nil, shell_key = nil, tid_bound = false, dur_empty = false, ammo_type = nil,
             is_empty = false, is_heat = false, resumed = false, last_kind = 'tactical',
             shell_mode = false, shell_t = 0, shell_dur = 0.52, last_r = 0,
             has_hub_el = false, hub_el_raw = 0, hub_el_start = 0, hub_el_anim = 0, hub_el_t = 0, peak_el = 0,
             flash_until = 0,
             anim_floor = 0, anim_st = nil, anim_len = nil, anim_last = nil, anim_prog = 0,
-            anim_first = nil, anim_shell = nil, anim_close = nil, full_t = nil, unrigged_ok = false,
+            full_t = nil, unrigged_ok = false,
         },
         el_prescaled = nil,
         learned_reload = {},
@@ -1408,45 +1408,45 @@ function M.new()
 
     local function make_stage(tid, weapon, rounds, empty, heat, shell)
         local cap = tonumber(weapon.capacity)
-        local tactical = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, false, 0, ST.learned_reload)
-        local duration = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, true, 0, ST.learned_reload)
+        local tactical = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, false, ST.learned_reload)
+        local duration = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, true, ST.learned_reload)
         local marks, is_shell = Stages.resolve(tid, empty, shell, heat, weapon.ammo_type, cap, rounds, tactical, duration)
         if not marks then return end
         return { marks=marks, is_shell=is_shell, tid=tid, cap=cap, start=rounds, heat=heat, empty=empty,
             duration=empty and duration or tactical, saved=0, progress=0 }
     end
 
-    local function checkpoint(stage, phase, rounds)
-        if not stage or stage.is_shell then return 0 end
-        local index = Stages.stage_from_frac(stage.marks, stage.progress) - 1
-        if phase ~= 0 then index = math.max(index, math.max(1, math.floor(phase))) end
-        if stage.tid == '7bfb2e06' and stage.empty and rounds and rounds > 0 then
-            index = rounds < (stage.cap or 10) and 1 or 2
+    local function ammo_checkpoint(stage, rounds)
+        if not stage.empty or stage.is_shell or stage.heat or not rounds or rounds <= 0 then return 0 end
+        if stage.tid == '7bfb2e06' then
+            if rounds >= (stage.cap or 10) then return stage.marks[2] end
+            return rounds >= 5 and stage.marks[1] or 0
         end
-        return stage.marks[math.min(index, #stage.marks)] or 0
+        return #stage.marks >= 2 and stage.marks[#stage.marks] or 0
     end
 
-    local function pause_stage(st, phase, rounds)
+    local function checkpoint(stage, rounds)
+        local index = Stages.stage_from_frac(stage.marks, stage.progress) - 1
+        local inserted = ammo_checkpoint(stage, rounds)
+        if stage.tid == '7bfb2e06' and inserted > 0 then return inserted end
+        return math.max(stage.marks[index] or 0, inserted)
+    end
+
+    local function pause_stage(st, rounds)
         local stage = st.stage
-        if stage and stage.is_shell and st.entity and rounds and rounds > stage.start and rounds < st.cap then
-            stage.saved = (rounds - stage.start) / (st.cap - stage.start)
-            stage.progress, stage.loaded = stage.saved, rounds
-            ST.paused_stage[st.entity] = stage
-            return
-        end
-        local saved = checkpoint(stage, phase, rounds)
-        if st.entity and saved > 0 and not st.shell_mode then
-            stage.saved, stage.progress = saved, saved
-            stage.had_phase = phase ~= 0
-            ST.paused_stage[st.entity] = stage
-        end
+        if not st.active or not st.entity or not stage or st.shell_mode or stage.is_shell then return end
+        if rounds and st.last_r and rounds < st.last_r then return end
+        local saved = checkpoint(stage, rounds)
+        if saved <= 0 then return end
+        stage.saved, stage.progress, stage.at_rounds = saved, saved, rounds or st.last_r
+        ST.paused_stage[st.entity] = stage
     end
 
     local function switch_weapon(weapon)
         local st = ST.rld
         local entity, slot = weapon and weapon.entity, weapon and weapon.slot
         if entity ~= st.entity or slot ~= st.slot then
-            if st.active then pause_stage(st, st.live_phase or 0, st.last_r) end
+            if st.active then pause_stage(st, st.last_r) end
             st.active, st.stage, st.shell_mode = false, nil, false
             st.entity, st.slot, st.flash_until = entity, slot, 0
         end
@@ -1464,65 +1464,39 @@ function M.new()
 
         local phase = (rtab and tonumber(rtab.phase)) or 0
         local saved = ST.paused_stage[ent]
-        local shell = not is_heat_bar and (w.ammo_type == 'rounds' or tid == 'e1f10066' or tid == '3b60cae4')
+        local shell = not is_heat_bar and (w.ammo_type == 'rounds' or tid == 'e1f10066' or tid == '3b60cae4'
+            or tid == 'fc1ece86' or tid == 'f18d75e5')
             and cap and cap >= 3 and tid ~= '7bfb2e06' and not (tid == '3b60cae4' and rounds == 0)
+        if saved and rounds and saved.at_rounds and (rounds < saved.at_rounds or (not active and rounds > saved.at_rounds)) then
+            saved, ST.paused_stage[ent] = nil, nil
+        end
+        if saved and not active and phase == 0 then
+            local heat = saved.heat and type(w.heat) == 'table' and heat_frac(w.heat)
+            if (heat and (heat <= 0.05 or (saved.initial_heat and heat < saved.initial_heat - 0.15)))
+                or (not saved.heat and rounds and rounds > 0) then
+                saved, ST.paused_stage[ent] = nil, nil
+            end
+        end
         if saved and tid and saved.tid ~= tid then
             local resolved = make_stage(tid, w, saved.start, saved.empty, is_heat_bar, shell)
             if resolved and not resolved.is_shell then
                 resolved.progress, resolved.initial_heat = saved.progress, saved.initial_heat
-                resolved.saved = checkpoint(resolved, phase, rounds)
-                resolved.progress = resolved.saved
+                resolved.saved = checkpoint(resolved, saved.at_rounds)
+                resolved.progress, resolved.at_rounds = resolved.saved, saved.at_rounds
             end
             saved = resolved and resolved.saved > 0 and resolved or nil
             ST.paused_stage[ent] = saved
         end
-        if saved and saved.is_shell and (rounds ~= saved.loaded or cap ~= saved.cap) then
-            ST.paused_stage[ent], saved = nil, nil
-        end
-        if saved and not saved.is_shell and phase ~= 0 then
-            saved.saved = checkpoint(saved, phase, rounds)
-            saved.progress, saved.had_phase = saved.saved, true
-        end
-        if saved and not saved.is_shell and phase == 0 and not active and rtab then
-            local heat = saved.heat and type(w.heat) == 'table' and heat_frac(w.heat)
-            if (heat and (heat <= 0.05 or (saved.initial_heat and heat < saved.initial_heat - 0.15)))
-                or (not saved.heat and rounds and (rounds > saved.start or (cap and rounds >= cap)
-                    or (saved.had_phase and saved.empty and rounds > 0))) then
-                ST.paused_stage[ent], saved = nil, nil
-            end
-        end
-        if not saved and not st.active and phase ~= 0 and ent then
-            local stage = make_stage(tid, w, rounds or 0, true, is_heat_bar, shell)
-            if stage and not stage.is_shell then
-                stage.saved = checkpoint(stage, phase, rounds)
-                stage.progress = stage.saved
-                stage.had_phase = true
-                stage.initial_heat = is_heat_bar and type(w.heat) == 'table' and heat_frac(w.heat)
-                ST.paused_stage[ent], saved = stage, stage
-            end
-        end
-        st.live_phase = phase
 
         if active and not st.active then
             if not tid then WM.next_read = 0 end
             local r0 = rounds or 0
-            local phase0 = phase
-            local resumed_bolt = (not is_heat_bar) and (phase0 ~= 0 and r0 > 0)
-            local resumed_stage = (not is_heat_bar) and (phase0 ~= 0)
-            local raw_empty = (r0 == 0) or resumed_bolt
+            local raw_empty = r0 == 0
             if saved then raw_empty = saved.empty end
             local style_empty = (not no_empty_rld) and raw_empty
             local dur_empty = raw_empty
             local base_dur, key, ent_key = estimate_reload_dur(
-                tid, ent, slot, cap, w.ammo_type, is_heat_bar, dur_empty, phase0, ST.learned_reload)
-            local learned_hit = (ST.learned_reload[key] ~= nil) or (ent_key ~= nil and ST.learned_reload[ent_key] ~= nil)
-            if not learned_hit then
-                if resumed_bolt then
-                    base_dur = math.min(base_dur, 0.95)
-                elseif resumed_stage then
-                    base_dur = math.max(0.75, base_dur * 0.55)
-                end
-            end
+                tid, ent, slot, cap, w.ammo_type, is_heat_bar, dur_empty, ST.learned_reload)
 
             st.stage = saved or make_stage(tid, w, r0, raw_empty, is_heat_bar, shell)
             if saved then
@@ -1545,25 +1519,22 @@ function M.new()
             st.ent_key = ent_key
             st.shell_key = skey
             st.tid_bound = (tid ~= nil)
-            st.phase0 = phase0
             st.dur_empty = dur_empty
             st.ammo_type = w.ammo_type
             st.is_empty = style_empty
             st.is_heat = (is_heat_bar == true)
-            st.resumed = resumed_stage or saved ~= nil
+            st.resumed = saved ~= nil
             st.last_kind = style_empty and 'empty' or 'tactical'
             st.shell_mode = st.stage and st.stage.is_shell or false
             st.shell_dur = ST.learned_reload[skey] or 0.52
             st.shell_t = 0
+            st.shell_prev_loaded, st.shell_anim_reset, st.shell_last_anim_e = 0, false, nil
             st.flash_until = 0
             st.anim_floor = 0
             st.anim_st = nil
             st.anim_len = nil
             st.anim_last = nil
             st.anim_prog = 0
-            st.anim_first = nil
-            st.anim_shell = nil
-            st.anim_close = nil
             st.full_t = nil
             st.unrigged_ok = false
 
@@ -1591,10 +1562,14 @@ function M.new()
                 completed = phase == 0 and cur_h ~= nil and (cur_h <= 0.05 or (st.start_heat and cur_h < st.start_heat - 0.15))
             elseif st.shell_mode then
                 completed = rounds and cap and rounds >= cap
+            elseif rounds and cap and cap > 0 and rounds >= cap and st.anim_prog >= 0.90 then
+                completed = true
             elseif st.resumed and phase == 0 and rounds and rounds > 0 and (st.dur_empty or (cap and rounds >= cap)) then
                 completed = true
             end
-            if not completed then pause_stage(st, phase, rounds) end
+            if not completed and (phase ~= 0 or not rounds or rounds == 0 or st.is_heat) then
+                pause_stage(st, rounds)
+            end
             if st.shell_mode and completed and st.full_t and tid then
                 local close_d = clamp(wall_el - st.full_t, 0.07, 2.5)
                 ST.learned_reload[tid .. ':C'] = close_d
@@ -1622,20 +1597,13 @@ function M.new()
                 st.stage = make_stage(tid, w, st.start_rounds, st.dur_empty, st.is_heat, shell)
                 if st.stage and previous then
                     st.stage.initial_heat, st.stage.progress = st.start_heat, previous.progress
-                    if previous.saved > 0 then st.stage.saved = checkpoint(st.stage, st.phase0, rounds) end
+                    if previous.saved > 0 then st.stage.saved = checkpoint(st.stage, rounds) end
                 end
                 st.shell_mode = st.stage and st.stage.is_shell or false
                 local new_dur, new_key, new_ek = estimate_reload_dur(
-                    tid, ent, slot, cap, st.ammo_type, st.is_heat, st.dur_empty, st.phase0, ST.learned_reload)
-                local lhit = (ST.learned_reload[new_key] ~= nil) or (new_ek ~= nil and ST.learned_reload[new_ek] ~= nil)
+                    tid, ent, slot, cap, st.ammo_type, st.is_heat, st.dur_empty, ST.learned_reload)
                 if st.stage and st.stage.saved > 0 then
                     new_dur = st.stage.duration * (1 - st.stage.saved)
-                elseif not lhit then
-                    if st.resumed and st.start_rounds > 0 and not st.is_heat then
-                        new_dur = math.min(new_dur, 0.95)
-                    elseif st.resumed then
-                        new_dur = math.max(0.75, new_dur * 0.55)
-                    end
                 end
                 st.base_dur = new_dur
                 st.dur = new_dur
@@ -1693,6 +1661,7 @@ function M.new()
             local prev_r = st.last_r
             local delta = (rounds and prev_r) and (rounds - prev_r) or 0
             if delta == 1 and cap and cap >= 3 and rounds < cap and tid ~= '7bfb2e06'
+                and (st.shell_mode or w.ammo_type ~= 'magazine')
                 and not (tid == '3b60cae4' and st.start_rounds == 0) then
                 if not st.shell_mode then st.stage = make_stage(tid, w, st.start_rounds, st.dur_empty, st.is_heat, true) end
                 if st.shell_mode and el > st.shell_t + 0.12 then
@@ -1715,31 +1684,24 @@ function M.new()
                     if not rig_ok then st.unrigged_ok = true end
                     local tail = anim_tail or math.min(0.09, anim_len * 0.16)
                     local eff_len = math.max(0.12, anim_len - tail)
+                    if not st.shell_mode and not st.resumed and st.base_dur and st.base_dur > 0.4 and eff_len > st.base_dur * 1.25 then
+                        eff_len = st.base_dur
+                    end
+                    st.live_rem = math.max(0, (eff_len - anim_e) / math.max(0.4, spd))
+                    if st.stage and not st.resumed and eff_len > 0.4 then st.stage.duration = eff_len end
                     if st.shell_mode and cap and cap > 0 then
-                        if rounds and rounds >= cap and anim_len < 0.70 then
-                            st.anim_prog = math.max(st.anim_prog or 0, 0.99)
-                            return true, clamp(st.anim_prog, 0.01, 0.99), false, st.last_kind
-                        end
                         local needed = math.max(1, cap - st.start_rounds)
-                        local loaded = clamp((st.last_r or st.start_rounds) - st.start_rounds, 0, needed)
-                        if loaded == 0 then
-                            st.anim_first = eff_len
-                        elseif loaded < needed then
-                            st.anim_shell = eff_len
-                        else
-                            st.anim_close = eff_len
+                        local loaded = clamp(st.last_r - st.start_rounds, 0, needed)
+                        if loaded > st.shell_prev_loaded then st.shell_anim_reset = true end
+                        if anim_e < eff_len * 0.35 or (st.shell_last_anim_e and anim_e < st.shell_last_anim_e - 0.05) then
+                            st.shell_anim_reset = false
                         end
-                        local f_k = tid and (tid .. (st.dur_empty and ':FE' or ':FT')) or nil
-                        local first_d = st.anim_first or (f_k and ST.learned_reload[f_k]) or (st.dur_empty and 1.00 or 0.72)
-                        local shell_d = st.anim_shell or st.shell_dur or 0.46
-                        local close_d = st.anim_close or (tid and ST.learned_reload[tid .. ':C']) or 0.32
-                        local total_d = first_d + (needed - 1) * shell_d + close_d
-                        local settled = (loaded == 0) and 0 or (first_d + (loaded - 1) * shell_d)
-                        local span = (loaded == 0) and first_d or (loaded >= needed and close_d or shell_d)
-                        local seg_f = clamp(anim_e / eff_len, 0, 1)
-                        local s_prog = clamp((settled + span * seg_f) / math.max(0.25, total_d), 0, 0.99)
-                        st.anim_prog = math.max(st.anim_prog or 0, s_prog)
-                        return true, clamp(st.anim_prog, 0.01, 0.99), false, st.last_kind
+                        st.shell_prev_loaded, st.shell_last_anim_e = loaded, anim_e
+                        local seg_f = st.shell_anim_reset and 0 or clamp(anim_e / eff_len, 0, 1)
+                        local progress = loaded < needed and math.min(0.96, (loaded + seg_f * 0.96) / needed)
+                            or 0.96 + seg_f * 0.03
+                        st.anim_prog = math.max(st.anim_prog, progress)
+                        return true, clamp(st.anim_prog, 0, 0.99), false, st.last_kind
                     end
                     local cut = (st.anim_st ~= nil and (st.anim_st ~= anim_st or st.anim_len ~= anim_len
                         or (st.anim_last and anim_e < st.anim_last - 0.05)))
@@ -1759,9 +1721,16 @@ function M.new()
             end
 
             -- Path 2: Fallback timed tracker
+            st.live_rem = math.max(0, (st.base_dur - el) / math.max(0.4, spd))
             if st.shell_mode and rounds and cap and cap > 0 then
                 local sub = clamp((el - st.shell_t) / math.max(0.22, st.shell_dur), 0, 0.96)
-                return true, clamp((rounds - st.start_rounds + sub) / math.max(1, cap - st.start_rounds), 0, 0.99), false, st.last_kind
+                local progress = math.min(0.96, (rounds - st.start_rounds + sub) / math.max(1, cap - st.start_rounds))
+                if rounds >= cap then
+                    local close = tid and ST.learned_reload[tid .. ':C'] or 0.32
+                    progress = 0.96 + 0.03 * clamp((el - st.full_t) / close, 0, 1)
+                end
+                st.anim_prog = math.max(st.anim_prog, progress)
+                return true, clamp(st.anim_prog, 0, 0.99), false, st.last_kind
             end
             return true, clamp(el / math.max(0.45, st.base_dur), 0.01, 0.99), false, st.last_kind
         end
@@ -2093,17 +2062,12 @@ function M.new()
         local no_empty_rld = is_heat_bar or is_bp_weapon or (cap ~= nil and cap <= 1)
         local rld_show, rld_frac, rld_flash, rld_kind = update_reload(me, w, now, tid, is_heat_bar, no_empty_rld, world)
         local stage = ST.rld.stage
-        if stage and ST.rld.active then
-            if stage.is_shell then
-                stage.duration = (ST.rld.anim_first or 0.8) + math.max(0, ST.rld.cap - stage.start - 1)
-                    * (ST.rld.anim_shell or ST.rld.shell_dur) + (ST.rld.anim_close or 0.32)
-            end
-            stage.progress = math.max(stage.progress, stage.saved + (1 - stage.saved) * rld_frac)
-            stage.progress = math.max(stage.progress, checkpoint(stage, ST.rld.live_phase, rounds))
+        if stage and ST.rld.active and not ST.rld.shell_mode then
+            stage.progress = math.max(stage.progress, stage.saved + (1 - stage.saved) * rld_frac, ammo_checkpoint(stage, rounds))
             rld_frac = stage.progress
-            Stages.publish(o, stage, false, ST.rld.spd)
+            Stages.publish(o, stage, false, ST.rld.spd, ST.rld.live_rem)
         end
-        o.reload_kind = rld_show and rld_kind or nil
+        o.reload_kind = rld_show and (ST.rld.shell_mode and 'shell' or rld_kind) or nil
 
         -- Track matching backpack pool per weapon entity (strictly matches pack to weapon; never steals Supply/C4 into launchers)
         local is_belt_bp = (tid ~= nil and BELT_BP_DEFAULTS[tid] ~= nil) or (pack_kind == 'belt') or is_c4

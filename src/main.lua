@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.0'
+local VERSION = 'minimal_hud v2.9.1'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -1362,15 +1362,16 @@ local function draw_center_arc(cv, scr, ws, sc, now)
         if paused then
             local step = progress * SPAN / 12
             for index = 1, 12 do
-                emit_arc_quad(cv, cx, cy, r_out + 1.4 * sc, r_out + 3.2 * sc,
-                    A_START - (index - 1) * step, A_START - index * step, rgba(COL.SAFE_MINT, 230))
+                emit_arc_quad(cv, cx, cy, r_out + 1.4 * sc, r_out + 2.8 * sc,
+                    A_START - (index - 1) * step, A_START - index * step, rgba(COL.RELOAD_TAC, 195))
             end
             wrn_used = 12
         end
         for _, mark in ipairs(marks) do
             local angle = A_START - mark * SPAN
             local color = progress >= mark and rgba(COL.FLASH, 250) or rgba(COL.WARN, 165)
-            emit_arc_quad(cv, cx, cy, paused and r_out or r_in - sc, r_out + 4 * sc, angle + 0.75, angle - 0.75, color)
+            emit_arc_quad(cv, cx, cy, paused and r_out + 0.6 * sc or r_in - 0.8 * sc,
+                r_out + (paused and 3.2 or 2.0) * sc, angle + 0.75, angle - 0.75, color)
             tick_used = tick_used + 1
         end
     end
@@ -1992,15 +1993,16 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         s_str, g_str)
     local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
     key = key .. '|' .. label
+    if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
     if label ~= '' then
         local center = scr.w * 0.5
-        local top = scr.h * 0.5 + (21 + CFG.arc_dy + CFG.arc_radius) * sc
-        cv:text(label, center + 1, top + 1, {size=11 * sc, align='center', color=COL.SHADOW})
-        cv:text(label, center, top, {size=11 * sc, align='center', color=rgba(COL.WHITE, 215)})
+        local top = scr.h * 0.5 + ((ws.bg_heat_show and CFG.bg_heat ~= false and 20 or 14) + CFG.arc_dy + CFG.arc_radius) * sc
+        cv:text(label, center + 1, top + 1, {size=10 * sc, align='center', color=COL.SHADOW})
+        cv:text(label, center, top, {size=10 * sc, align='center', color=rgba(COL.WHITE, 215)})
     end
     if show_ball then
         if held_sg.name and held_sg.name ~= '' then
