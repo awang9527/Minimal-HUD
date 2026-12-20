@@ -1,0 +1,700 @@
+-- Minimal Tactical HUD — World-Space 3D Supply & Pickup Markers (Zero-GC, Toggleable & Range-Adjustable)
+local M = {}
+
+local function finite(v)
+    return type(v) == 'number' and v == v and math.abs(v) < 1e6
+end
+
+local function clamp(v, lo, hi)
+    if not finite(v) then return lo end
+    if v < lo then return lo elseif v > hi then return hi end
+    return v
+end
+
+local function call(fn, ...)
+    if type(fn) ~= 'function' then return nil end
+    local ok, a, b, c = pcall(fn, ...)
+    if ok then return a, b, c end
+    return nil
+end
+
+local function read_field(api, name) return api and api[name] end
+local function method(api, name)
+    if api == nil then return nil end
+    local ok, f = pcall(read_field, api, name)
+    return (ok and type(f) == 'function') and f or nil
+end
+
+local function read_ud_xyz(p) return p.x, p.y, p.z end
+
+local function sort_items_cmp(a, b)
+    if a.prio ~= b.prio then return a.prio < b.prio end
+    return a.d < b.d
+end
+
+local SUPPLY_KINDS = {
+    { hex = '5052ec6a928ccf1a', kind = 'pod'  },
+    { hex = 'a94913ca014f7579', kind = 'box'  },
+    { hex = '49119612eb284a48', kind = 'box'  },
+    { hex = '79ccffd281e3f3a9', kind = 'ammo' },
+    { hex = 'cc102a849e8930ef', kind = 'ammo' },
+    { hex = '97af34fbf093409c', kind = 'gren' },
+    { hex = 'b4ca4c5b922f7965', kind = 'stim' },
+}
+
+local KIND_BY_HEX = {}
+for i = 1, #SUPPLY_KINDS do KIND_BY_HEX[SUPPLY_KINDS[i].hex] = SUPPLY_KINDS[i].kind end
+
+local ICON_SLUG = {
+    pod   = 'mods/minimal_hud/img/resupply',
+    loose = 'mods/minimal_hud/img/resupply',
+    ammo  = 'mods/minimal_hud/img/mode_auto',
+    gren  = 'mods/minimal_hud/img/nadev_g_frag',
+    stim  = 'mods/minimal_hud/img/stim',
+}
+
+local TINT = {
+    pod   = { 218, 228, 236 },
+    loose = { 218, 228, 236 },
+    ammo  = { 236, 214, 150 },
+    gren  = { 232, 166, 128 },
+    stim  = { 158, 228, 186 },
+}
+
+local POD_R2 = 2.5 * 2.5
+local FULL_SLICE = 600
+local CAM_SLICE = 500
+
+function M.new(E)
+    local W, U, C, Q, A = E.World or {}, E.Unit or {}, E.Camera or {}, E.Quaternion or {}, E.Application or {}
+    local V3 = E.Vector3
+
+    -- Immutable engine function refs ONLY (never cache temporary IdString64/Vector3/Camera objects)
+    local FN = {
+        v3_elems = method(V3, 'to_elements'),
+        v3_x     = method(V3, 'x'),
+        v3_y     = method(V3, 'y'),
+        v3_z     = method(V3, 'z'),
+        w_units  = method(W, 'units'),
+        w_ubr    = method(W, 'units_by_resource'),
+        u_alive  = method(U, 'alive'),
+        u_nsgi   = method(U, 'num_scene_graph_items'),
+        u_wpos   = method(U, 'world_position'),
+        u_dname  = method(U, 'debug_name'),
+        u_cam    = method(U, 'camera'),
+        u_ncam   = method(U, 'num_cameras'),
+        c_w2s    = method(C, 'world_to_screen'),
+        c_pos    = method(C, 'world_position'),
+        c_rot    = method(C, 'world_rotation'),
+        c_fov    = method(C, 'vertical_fov'),
+        q_fwd    = method(Q, 'forward'),
+        a_worlds = method(A, 'worlds'),
+        a_mainw  = method(A, 'main_world'),
+        a_bbsize = method(A, 'back_buffer_size'),
+        id_hex   = method(E.IdString64, 'from_hex'),
+    }
+
+    local ST = {
+        world = nil, epoch = nil, live_world = nil,
+        cv_last = nil, gui_dirty = false, last_key = nil, last_draw_at = -99,
+        key_buf = {}, items = {}, vis_slice = {},
+        col_pool = {}, col_n = 0, opt_pool = {}, opt_n = 0, txt_pool = {}, txt_n = 0,
+        next_scan = 0, prev_t = 0, fade_cur = 1.0,
+        scan_mode = 'ubr', ubr_empty = 0, next_full_probe = 0, full_job = nil,
+        pod_st = {}, loose_list = {}, disc_list = {},
+        cam_unit = nil, cam_job = nil, cam_retry = 0, cam_wait = 0.5, cam_miss = 0,
+        cam_ok = false, cam_pos = { 0, 0, 0 }, cam_fwd = { 0, 1, 0 }, cam_has_fwd = false, cam_obj = nil,
+        arg_now = 0, arg_mis = nil, arg_me = nil, arg_aim = nil, arg_opts = nil, arg_sc = 1,
+    }
+
+    local function alloc_col(r, g, b, a)
+        local n = ST.col_n + 1
+        ST.col_n = n
+        local c = ST.col_pool[n]
+        if not c then
+            c = { r, g, b, a }; ST.col_pool[n] = c
+        else
+            c[1], c[2], c[3], c[4] = r, g, b, a
+        end
+        return c
+    end
+
+    local function alloc_img_opt(r, g, b, a)
+        local c = alloc_col(r, g, b, a)
+        local n = ST.opt_n + 1
+        ST.opt_n = n
+        local o = ST.opt_pool[n]
+        if not o then o = { color = c }; ST.opt_pool[n] = o else o.color = c end
+        return o
+    end
+
+    local function alloc_txt_opt(sz, r, g, b, a)
+        local c = alloc_col(r, g, b, a)
+        local n = ST.txt_n + 1
+        ST.txt_n = n
+        local o = ST.txt_pool[n]
+        if not o then
+            o = { size = sz, align = 'center', color = c }
+            ST.txt_pool[n] = o
+        else
+            o.size = sz
+            o.color = c
+        end
+        return o
+    end
+
+    local function live(w)
+        if w == nil then return false end
+        if ST.live_world ~= nil and w == ST.live_world then return true end
+        local ws = call(FN.a_worlds)
+        if type(ws) ~= 'table' then return false end
+        for _, v in pairs(ws) do if v == w then return true end end
+        return false
+    end
+
+    -- Safe table-only point reader (NEVER pass Lua tables to native stingray.Vector3.* — native AV!)
+    local function point3(p)
+        if type(p) ~= 'table' then return nil end
+        local x, y, z = p.x, p.y, p.z
+        if finite(x) and finite(y) and finite(z) then return x, y, z end
+        return nil
+    end
+
+    local function xyz(p)
+        if p == nil then return nil end
+        local tp = type(p)
+        if tp == 'table' then return point3(p) end
+        if tp ~= 'userdata' then return nil end
+        local x, y, z
+        if FN.v3_elems then x, y, z = call(FN.v3_elems, p) end
+        if not finite(x) and FN.v3_x and FN.v3_y and FN.v3_z then
+            x = call(FN.v3_x, p); y = call(FN.v3_y, p); z = call(FN.v3_z, p)
+        end
+        if not finite(x) then
+            local ok, ux, uy, uz = pcall(read_ud_xyz, p)
+            if ok then x, y, z = ux, uy, uz end
+        end
+        if finite(x) and finite(y) and finite(z) then return x, y, z end
+        return nil
+    end
+
+    local function unit_pos(u)
+        if not u then return nil end
+        if FN.u_alive and call(FN.u_alive, u) ~= true then return nil end
+        if FN.u_nsgi then
+            local ns = call(FN.u_nsgi, u)
+            if not (finite(ns) and ns >= 1) then return nil end
+        end
+        local p = call(FN.u_wpos, u, 1)
+        local x, y, z = xyz(p)
+        if not x then
+            p = call(FN.u_wpos, u, 0)
+            x, y, z = xyz(p)
+        end
+        if x and math.abs(x) < 4000 and math.abs(y) < 4000 then return x, y, z end
+        return nil
+    end
+
+    local function clear_gui(cv)
+        local target = cv or ST.cv_last
+        if target and ST.gui_dirty then
+            pcall(target.clear, target)
+            ST.gui_dirty = false
+        end
+        ST.last_key = nil
+    end
+
+    local function reset()
+        clear_gui()
+        ST.pod_st, ST.loose_list, ST.disc_list = {}, {}, {}
+        ST.full_job, ST.next_scan = nil, 0
+        ST.ubr_empty, ST.next_full_probe, ST.scan_mode = 0, 0, 'ubr'
+        ST.cam_unit, ST.cam_job, ST.cam_retry, ST.cam_wait, ST.cam_miss = nil, nil, 0, 0.5, 0
+        ST.cam_ok, ST.cam_has_fwd, ST.cam_obj = false, false, nil
+        ST.cam_updated_at = -1e9
+        ST.last_key, ST.last_draw_at = nil, -99
+    end
+
+    local function read_cam_unit(u, aim_cx, aim_cy, aim_cz)
+        if not u or (FN.u_alive and call(FN.u_alive, u) ~= true) then return nil end
+        local c = call(FN.u_cam, u, 1)
+        if not c then return nil end
+        local cx, cy, cz = xyz(call(FN.c_pos, c))
+        if not cx then return nil end
+        local dx, dy, dz = cx - aim_cx, cy - aim_cy, cz - aim_cz
+        local d2 = dx * dx + dy * dy + dz * dz
+        if d2 > 36.0 then return nil end
+        local fx, fy, fz
+        if FN.c_rot and FN.q_fwd then
+            local rot = call(FN.c_rot, c)
+            if rot then fx, fy, fz = xyz(call(FN.q_fwd, rot)) end
+        end
+        return c, cx, cy, cz, fx, fy, fz, d2
+    end
+
+    local function update_camera(now, aim_cx, aim_cy, aim_cz)
+        ST.cam_ok, ST.cam_obj = false, nil
+        if not (FN.c_w2s and FN.c_pos and FN.u_cam and FN.u_ncam and V3) then return false end
+        if ST.cam_unit then
+            local c, cx, cy, cz, fx, fy, fz = read_cam_unit(ST.cam_unit, aim_cx, aim_cy, aim_cz)
+            if c then
+                ST.cam_miss = 0; ST.cam_ok = true; ST.cam_obj = c
+                ST.cam_pos[1], ST.cam_pos[2], ST.cam_pos[3] = cx, cy, cz
+                if fx then ST.cam_fwd[1], ST.cam_fwd[2], ST.cam_fwd[3] = fx, fy, fz; ST.cam_has_fwd = true
+                else ST.cam_has_fwd = false end
+                return true
+            end
+            if FN.u_alive and call(FN.u_alive, ST.cam_unit) ~= true then
+                ST.cam_unit, ST.cam_miss = nil, 0
+            else
+                ST.cam_miss = ST.cam_miss + 1
+                if ST.cam_miss < 4 then return false end
+                ST.cam_unit, ST.cam_miss = nil, 0
+            end
+        end
+        if not ST.cam_job then
+            if now < ST.cam_retry or not FN.w_units then return false end
+            local us = call(FN.w_units, ST.world)
+            if type(us) ~= 'table' or #us == 0 then
+                ST.cam_retry = now + ST.cam_wait
+                ST.cam_wait = math.min(ST.cam_wait * 2, 6.0)
+                return false
+            end
+            ST.cam_job = { units = us, n = #us, idx = 0, best_u = nil, best_d2 = 12.25 }
+        end
+        local j = ST.cam_job
+        local last = math.min(j.n, j.idx + CAM_SLICE)
+        for i = j.idx + 1, last do
+            local u = j.units[i]
+            if u and (not FN.u_alive or call(FN.u_alive, u) == true) then
+                local nc = call(FN.u_ncam, u)
+                if finite(nc) and nc > 0 then
+                    local c, cx, cy, cz, fx, fy, fz, d2 = read_cam_unit(u, aim_cx, aim_cy, aim_cz)
+                    if c and d2 < j.best_d2 then
+                        j.best_u, j.best_d2 = u, d2
+                        if d2 < 0.25 then
+                            ST.cam_unit, ST.cam_job, ST.cam_wait, ST.cam_miss = u, nil, 0.5, 0
+                            ST.cam_ok, ST.cam_obj = true, c
+                            ST.cam_pos[1], ST.cam_pos[2], ST.cam_pos[3] = cx, cy, cz
+                            if fx then ST.cam_fwd[1], ST.cam_fwd[2], ST.cam_fwd[3] = fx, fy, fz; ST.cam_has_fwd = true
+                            else ST.cam_has_fwd = false end
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        j.idx = last
+        if last >= j.n then
+            local bu = j.best_u
+            ST.cam_job = nil
+            if bu then
+                ST.cam_unit, ST.cam_wait, ST.cam_miss = bu, 0.5, 0
+                local c, cx, cy, cz, fx, fy, fz = read_cam_unit(bu, aim_cx, aim_cy, aim_cz)
+                if c then
+                    ST.cam_ok, ST.cam_obj = true, c
+                    ST.cam_pos[1], ST.cam_pos[2], ST.cam_pos[3] = cx, cy, cz
+                    if fx then ST.cam_fwd[1], ST.cam_fwd[2], ST.cam_fwd[3] = fx, fy, fz; ST.cam_has_fwd = true
+                    else ST.cam_has_fwd = false end
+                    return true
+                end
+            end
+            ST.cam_retry = now + ST.cam_wait
+            ST.cam_wait = math.min(ST.cam_wait * 2, 6.0)
+        end
+        return false
+    end
+
+    local function project_point(x, y, z, sw, sh, scale, bw, bh, camx, camy, camz, fx, fy, fz, aim_scr, fov_deg)
+        if ST.cam_ok and ST.cam_obj then
+            local cp = ST.cam_pos
+            local ax, ay, az = x - cp[1], y - cp[2], z - cp[3]
+            local fd = ST.cam_has_fwd and (ax * ST.cam_fwd[1] + ay * ST.cam_fwd[2] + az * ST.cam_fwd[3])
+                                      or  (ax * fx + ay * fy + az * fz)
+            if fd <= 0.45 then return nil end
+            local sx_px, sy_px = xyz(call(FN.c_w2s, ST.cam_obj, V3(x, y, z)))
+            if sx_px and sy_px then
+                local gx, gy = (sx_px / bw) * sw, (1.0 - sy_px / bh) * sh
+                if finite(gx) and finite(gy) and math.abs(gx) < 8000 and math.abs(gy) < 8000 then
+                    return gx, gy
+                end
+            end
+        end
+        local hl = math.sqrt(fx * fx + fy * fy)
+        if hl < 0.05 then return nil end
+        local vx, vy, vz = x - camx, y - camy, z - camz
+        local d = vx * fx + vy * fy + vz * fz
+        if d < 0.8 then return nil end
+        local rt = (vx * fy - vy * fx) / (hl * d)
+        local ut = (-(vx * fx + vy * fy) * fz / hl + vz * hl) / d
+        local focal = (sw * 0.5) / math.tan(clamp(fov_deg or 100, 35, 145) * math.pi / 360)
+        local cx, cy = sw * 0.5, sh * 0.5
+        if aim_scr and finite(aim_scr.x) and finite(aim_scr.y) then
+            cx, cy = aim_scr.x / scale, aim_scr.y / scale
+        end
+        return cx + rt * focal, cy - ut * focal
+    end
+
+    local function classify_dbg(dn)
+        local low = tostring(dn):lower()
+        if low:find('ammo_rack', 1, true) and not low:find('box', 1, true) then return 'pod' end
+        if low:find('supply_box', 1, true) or low:find('ammo_rack/ammo_box', 1, true) then return 'box' end
+        if low:find('ammo_box_discoverable', 1, true) or low:find('ammo_support_discoverable', 1, true) then return 'ammo' end
+        if low:find('grenade_box_discoverable', 1, true) then return 'gren' end
+        if low:find('health_pack_discoverable', 1, true) then return 'stim' end
+        return nil
+    end
+
+    local function finish_scan(pods, boxes, discs)
+        local np, nb = #pods, #boxes
+        for i = 1, np do pods[i].boxes = 0 end
+        local loose = ST.loose_list
+        for k = 1, #loose do loose[k] = nil end
+        local nl = 0
+        for b = 1, nb do
+            local bx = boxes[b]
+            local best_i, best_r2 = nil, POD_R2
+            for p = 1, np do
+                local pd = pods[p]
+                local dx, dy, dz = bx.x - pd.x, bx.y - pd.y, bx.z - pd.z
+                local r2 = dx * dx + dy * dy + dz * dz
+                if r2 < best_r2 and math.abs(dz) < 3.0 then
+                    best_r2 = r2; best_i = p
+                end
+            end
+            if best_i then
+                pods[best_i].boxes = pods[best_i].boxes + 1
+            else
+                nl = nl + 1; loose[nl] = bx
+            end
+        end
+        for i = 1, np do ST.pod_st[i] = pods[i] end
+        for i = np + 1, #ST.pod_st do ST.pod_st[i] = nil end
+        for i = 1, #discs do ST.disc_list[i] = discs[i] end
+        for i = #discs + 1, #ST.disc_list do ST.disc_list[i] = nil end
+    end
+
+    local function scan_ubr()
+        if not (FN.w_ubr and FN.id_hex) then return false end
+        local pods, boxes, discs = {}, {}, {}
+        for i = 1, #SUPPLY_KINDS do
+            local sk = SUPPLY_KINDS[i]
+            local id_obj = call(FN.id_hex, sk.hex)
+            if id_obj ~= nil then
+                local us = call(FN.w_ubr, ST.world, id_obj)
+                if type(us) == 'table' then
+                    for j = 1, #us do
+                        local u = us[j]
+                        local x, y, z = unit_pos(u)
+                        if x then
+                            local rec = { u = u, x = x, y = y, z = z, kind = sk.kind }
+                            if sk.kind == 'pod' then pods[#pods + 1] = rec
+                            elseif sk.kind == 'box' then boxes[#boxes + 1] = rec
+                            else discs[#discs + 1] = rec end
+                        end
+                    end
+                end
+            end
+        end
+        finish_scan(pods, boxes, discs)
+        return (#pods + #boxes + #discs) > 0
+    end
+
+    local function scan_full_step()
+        if not (FN.w_units and FN.u_dname) then return true end
+        if not ST.full_job then
+            local us = call(FN.w_units, ST.world)
+            if type(us) ~= 'table' then return true end
+            ST.full_job = { units = us, n = #us, idx = 0, pods = {}, boxes = {}, discs = {} }
+        end
+        local j = ST.full_job
+        local last = math.min(j.n, j.idx + FULL_SLICE)
+        for i = j.idx + 1, last do
+            local u = j.units[i]
+            if u and (not FN.u_alive or call(FN.u_alive, u) == true) then
+                local dn = call(FN.u_dname, u)
+                local k = dn and classify_dbg(dn)
+                if not k and dn then
+                    local lo = tostring(dn):lower()
+                    for hex, k2 in pairs(KIND_BY_HEX) do
+                        if lo:find(hex, 1, true) then k = k2; break end
+                    end
+                end
+                if k then
+                    local x, y, z = unit_pos(u)
+                    if x then
+                        local rec = { u = u, x = x, y = y, z = z, kind = k }
+                        if k == 'pod' then j.pods[#j.pods + 1] = rec
+                        elseif k == 'box' then j.boxes[#j.boxes + 1] = rec
+                        else j.discs[#j.discs + 1] = rec end
+                    end
+                end
+            end
+        end
+        j.idx = last
+        if last >= j.n then
+            finish_scan(j.pods, j.boxes, j.discs)
+            ST.full_job = nil
+            return true
+        end
+        return false
+    end
+
+    local function kind_cfg(kind, opts)
+        if kind == 'pod' or kind == 'loose' then
+            return opts.show_supply ~= false, clamp(tonumber(opts.range_supply) or 90, 15, 220)
+        elseif kind == 'ammo' then
+            return opts.show_ammo ~= false, clamp(tonumber(opts.range_ammo) or 50, 10, 180)
+        elseif kind == 'gren' then
+            return opts.show_gren ~= false, clamp(tonumber(opts.range_gren) or 50, 10, 180)
+        elseif kind == 'stim' then
+            return opts.show_stim ~= false, clamp(tonumber(opts.range_stim) or 50, 10, 180)
+        end
+        return false, 0
+    end
+
+    local function step_body()
+        local now, mis, me, aim, opts, sc = ST.arg_now, ST.arg_mis, ST.arg_me, ST.arg_aim, ST.arg_opts, ST.arg_sc
+        local cv = opts and opts.cv or nil
+        if cv then ST.cv_last = cv end
+        if not cv or not (opts and opts.enabled ~= false) or not (mis and mis.in_mission)
+           or (type(me) == 'table' and me.life == 'dead') or not (opts and opts.scene_ok) then
+            clear_gui(cv); return
+        end
+        if type(aim) ~= 'table' or not aim.camera or not aim.forward then
+            clear_gui(cv); return
+        end
+        local camx, camy, camz = point3(aim.camera)
+        local fx, fy, fz = point3(aim.forward)
+        if not camx or not fx then clear_gui(cv); return end
+
+        local dt = (now > ST.prev_t and ST.prev_t > 0) and (now - ST.prev_t) or 0.016
+        ST.prev_t = now
+        local want_fade = (aim.frozen or aim.aiming) and 0.35 or 1.0
+        ST.fade_cur = ST.fade_cur + (want_fade - ST.fade_cur) * clamp(dt * 10, 0, 1)
+
+        local w = opts.world or call(FN.a_mainw)
+        if not live(w) then clear_gui(cv); return end
+        local ep = mis.epoch or 0
+        if w ~= ST.world or ep ~= ST.epoch then
+            reset(); ST.world = w; ST.epoch = ep
+        end
+
+        update_camera(now, camx, camy, camz)
+        ST.cam_updated_at = now
+        if ST.full_job then
+            if scan_full_step() then ST.next_scan = now + 1.0 end
+        elseif now >= ST.next_scan then
+            ST.next_scan = now + 0.90
+            if ST.scan_mode == 'full' then
+                scan_full_step()
+            else
+                if scan_ubr() then
+                    ST.ubr_empty = 0
+                else
+                    ST.ubr_empty = ST.ubr_empty + 1
+                    if ST.ubr_empty >= 3 and now >= ST.next_full_probe then
+                        ST.next_full_probe = now + 10.0
+                        scan_full_step()
+                        if (#ST.pod_st + #ST.loose_list + #ST.disc_list) > 0 then ST.scan_mode = 'full' end
+                    end
+                end
+            end
+        end
+
+        local items = ST.items
+        for k = 1, #items do items[k] = nil end
+        local n_items = 0
+
+        local function consider(rec, kind, boxes)
+            local show_k, max_r = kind_cfg(kind, opts)
+            if not show_k or max_r <= 0 then return end
+            local x, y, z = unit_pos(rec.u)
+            if not x then return end
+            rec.x, rec.y, rec.z = x, y, z
+            local dx, dy, dz = x - camx, y - camy, z - camz
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if d < 1.2 or d > max_r then return end
+            n_items = n_items + 1
+            items[n_items] = {
+                x = x, y = y, z = z + (kind == 'pod' and 1.15 or 0.35),
+                d = d, max_r = max_r, kind = kind, boxes = boxes or 0,
+                prio = (kind == 'pod' or kind == 'loose') and 1 or 2,
+            }
+        end
+
+        for i = 1, #ST.pod_st do
+            local pd = ST.pod_st[i]
+            if (pd.boxes or 0) > 0 then consider(pd, 'pod', pd.boxes) end
+        end
+        for i = 1, #ST.loose_list do consider(ST.loose_list[i], 'loose', 1) end
+        for i = 1, #ST.disc_list do consider(ST.disc_list[i], ST.disc_list[i].kind, 1) end
+
+        if n_items == 0 then clear_gui(cv); return end
+        if n_items > 1 then table.sort(items, sort_items_cmp) end
+
+        local ok_s, scr = pcall(cv.screen, cv)
+        if not ok_s or type(scr) ~= 'table' or (scr.w or 0) <= 0 then return end
+        local sw, sh, scale = scr.w, scr.h, (scr.scale and scr.scale > 0) and scr.scale or 1
+        local bw, bh = call(FN.a_bbsize)
+        bw = (finite(bw) and bw > 0) and bw or (sw * scale)
+        bh = (finite(bh) and bh > 0) and bh or (sh * scale)
+
+        local aim_scr = aim.screen
+        local fov_deg = tonumber(opts.fov) or 100
+        local max_show = math.min(n_items, clamp(math.floor(tonumber(opts.max_items) or 12), 4, 20))
+
+        local vis = ST.vis_slice
+        for k = 1, #vis do vis[k] = nil end
+        local n_vis = 0
+        for i = 1, n_items do
+            if n_vis >= max_show then break end
+            local it = items[i]
+            local gx, gy = project_point(it.x, it.y, it.z, sw, sh, scale, bw, bh, camx, camy, camz, fx, fy, fz, aim_scr, fov_deg)
+            if gx and gx >= -40 and gx <= sw + 40 and gy >= -40 and gy <= sh + 40 then
+                local f_fade = 1.0
+                if it.d > it.max_r * 0.85 then
+                    f_fade = clamp(1 - (it.d - it.max_r * 0.85) / (it.max_r * 0.15), 0.15, 1)
+                end
+                local cdx, cdy = gx - sw * 0.5, gy - sh * 0.5
+                local cfade = ((cdx * cdx + cdy * cdy) < 55 * 55) and 0.22 or 1.0
+                local a = math.floor(225 * ST.fade_cur * f_fade * cfade + 0.5)
+                if a >= 18 then
+                    n_vis = n_vis + 1
+                    it.gx = math.floor(gx * 2 + 0.5) * 0.5
+                    it.gy = math.floor(gy * 2 + 0.5) * 0.5
+                    it.alpha = a
+                    vis[n_vis] = it
+                end
+            end
+        end
+
+        if n_vis == 0 then clear_gui(cv); return end
+
+        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
+        if ST.gui_dirty and ST.last_draw_at and (now - ST.last_draw_at) < min_dt then return end
+
+        local kb = ST.key_buf
+        for i = 1, n_vis do
+            local it = vis[i]
+            kb[i] = string.format('%d:%s:%.1f:%.1f:%d:%d',
+                it.kind == 'pod' and 1 or (it.kind == 'loose' and 2 or 3),
+                it.kind, it.gx, it.gy, math.floor(it.d + 0.5), math.floor(it.alpha * 0.125 + 0.5) * 8)
+        end
+        for i = n_vis + 1, #kb do kb[i] = nil end
+        local key = tostring(sc) .. '|' .. table.concat(kb, ';')
+        if key == ST.last_key and ST.gui_dirty then return end
+        ST.last_key = key
+        ST.last_draw_at = now
+        ST.col_n, ST.opt_n, ST.txt_n = 0, 0, 0
+
+        cv:begin()
+        for i = 1, n_vis do
+            local it = vis[i]
+            local a = it.alpha
+            local tc = TINT[it.kind] or TINT.pod
+            local k_dist = clamp(1 - it.d / 95, 0, 1)
+            local icon_sz = math.floor((14 + 4 * k_dist) * sc + 0.5)
+            local gx, gy = it.gx, it.gy
+
+            -- Subtle dark halo circle so white/pastel silhouettes stay readable over snow/sky
+            cv:circle(gx, gy, icon_sz * 0.62, alloc_col(10, 13, 17, math.floor(a * 0.42)), { segments = 16 })
+            cv:image(ICON_SLUG[it.kind], gx - icon_sz * 0.5, gy - icon_sz * 0.5, icon_sz, icon_sz,
+                     alloc_img_opt(tc[1], tc[2], tc[3], a))
+
+            -- Distance tag cleanly below
+            local dist_str = tostring(math.floor(it.d + 0.5)) .. 'm'
+            local t_y = gy + icon_sz * 0.5 + 2 * sc
+            local t_sz = 10 * sc
+            cv:text(dist_str, gx + 1, t_y + 1, alloc_txt_opt(t_sz, 8, 10, 14, math.floor(a * 0.60)))
+            cv:text(dist_str, gx, t_y, alloc_txt_opt(t_sz, tc[1], tc[2], tc[3], a))
+
+            -- Compact 4-pip indicator inside resupply pod markers
+            if it.kind == 'pod' then
+                local pip_w = 2.5 * sc
+                local gap = 1.5 * sc
+                local total_w = 4 * pip_w + 3 * gap
+                local px0 = gx - total_w * 0.5
+                local py = t_y + 12 * sc
+                local cnt = clamp(it.boxes or 0, 0, 4)
+                for p = 1, 4 do
+                    local col = (p <= cnt) and alloc_col(226, 234, 240, a) or alloc_col(120, 130, 140, math.floor(a * 0.30))
+                    cv:rect(px0 + (p - 1) * (pip_w + gap), py, pip_w, pip_w, col)
+                end
+            end
+        end
+        cv:finish()
+        ST.gui_dirty = true
+    end
+
+    local function step(now, mis, me, aim, opts, sc)
+        ST.arg_now, ST.arg_mis, ST.arg_me, ST.arg_aim, ST.arg_opts, ST.arg_sc = now, mis, me, aim, opts, sc or 1
+        ST.live_world = opts and opts.world or nil
+        local ok, err = pcall(step_body)
+        if not ok then
+            clear_gui(opts and opts.cv)
+            if not ST.err_logged then
+                ST.err_logged = true
+                print('[minimal_hud] supply_3d error: ' .. tostring(err))
+            end
+        end
+    end
+
+    local function clear(cv)
+        clear_gui(cv)
+    end
+
+    -- Shared camera resolver reused by 3D world projection and first-person scope FOV detection
+    local function sync_camera_ctx(now, ep, w, aim)
+        if type(aim) ~= 'table' then return false end
+        local camx, camy, camz = point3(aim.camera)
+        if not camx then return false end
+        ST.live_world = w
+        if w and live(w) then
+            if w ~= ST.world or (ep ~= nil and ep ~= ST.epoch) then
+                reset()
+                ST.world = w
+                ST.epoch = ep or 0
+            end
+            if ST.cam_updated_at ~= now then
+                update_camera(now, camx, camy, camz)
+                ST.cam_updated_at = now
+            end
+        end
+        return ST.cam_ok and ST.cam_obj ~= nil
+    end
+
+    -- Shared pixel-accurate 3D world -> 2D GUI coordinate projector (reuses cached active Camera)
+    local function project_world(now, ep, w, scr, aim, x, y, z)
+        if not (finite(x) and finite(y) and finite(z)) then return nil end
+        if type(scr) ~= 'table' or (scr.w or 0) <= 0 or type(aim) ~= 'table' then return nil end
+        local camx, camy, camz = point3(aim.camera)
+        local fx, fy, fz = point3(aim.forward)
+        if not camx or not fx then return nil end
+        sync_camera_ctx(now, ep, w, aim)
+        local sw, sh = scr.w, scr.h
+        local scale = (scr.scale and scr.scale > 0) and scr.scale or 1
+        local bw, bh = call(FN.a_bbsize)
+        bw = (finite(bw) and bw > 0) and bw or (sw * scale)
+        bh = (finite(bh) and bh > 0) and bh or (sh * scale)
+        return project_point(x, y, z, sw, sh, scale, bw, bh, camx, camy, camz, fx, fy, fz, aim.screen, 100)
+    end
+
+    local function get_camera_fov(now, ep, w, aim)
+        if not FN.c_fov then return nil end
+        if not sync_camera_ctx(now, ep, w, aim) then return nil end
+        local fov = call(FN.c_fov, ST.cam_obj)
+        if finite(fov) and fov > 0.02 and fov < 3.1 then return fov end
+        return nil
+    end
+
+    return {
+        step = step,
+        clear = clear,
+        reset = reset,
+        project_world = project_world,
+        get_camera_fov = get_camera_fov,
+    }
+end
+
+return M

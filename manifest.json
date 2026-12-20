@@ -1,0 +1,15 @@
+{
+  "Name": "简约战术HUD v2.8.6 (Minimal Tactical HUD)",
+  "Guid": "03601ce9-c574-4854-96e0-877402745ece",
+  "Version": 30,
+  "Description": "简约战术 HUD v2.8.6 · 支援武器优先显示专用模式。机枪显示当前射速，AC-8 机炮显示弹种与射击方式。 | Minimal Tactical HUD v2.8.6 · Support-specific selectors, live machine gun RPM and AC-8 ammo selection with secondary fire mode.",
+  "Options": [
+    {
+      "Name": "简约战术HUD v2.8.6 (Minimal Tactical HUD)",
+      "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
+      "Include": [
+        "data"
+      ]
+    }
+  ]
+}

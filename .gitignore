@@ -1,0 +1,19 @@
+# Generated build artifacts & release packages
+build/
+outputs/
+*.zip
+*.patch_0*
+
+# Archived historical snapshots (pre-engineering work/ & old releases)
+archive/
+
+# Bundled local binary Python/Lua runtimes
+tools/lua-runtime/
+
+# Python caches & editor/OS noise
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db
