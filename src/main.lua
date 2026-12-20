@@ -1,5 +1,7 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.8.6'
+local VERSION = 'minimal_hud v2.9.0'
+local Presets = require('mods/minimal_hud/presets')
+local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
 
 local i18n        = require('mods/minimal_hud/i18n')
@@ -20,6 +22,9 @@ local CFG = {
 
     -- Center curved arc
     arc_show = true,
+    stage_arc = true,
+    bg_heat = true,
+    preset = 1,
     arc_radius = 52,
     arc_dy = 0,
 
@@ -810,14 +815,20 @@ local function register_options(now)
     local P_CMP  = { id = 'minimal_hud.compass', title = T('简约战术HUD · 导航方位', 'Minimal HUD · Compass') }
     local P_RET  = { id = 'minimal_hud.reticle', title = T('简约战术HUD · 狙击准心', 'Minimal HUD · Sniper Reticle') }
 
-    local function reg(key, spec, apply)
+    local setters, hydrating, applying = {}, true, false
+    local function reg(key, spec, apply, interactive)
+        setters[key] = apply
         local id = ID .. key
         local ok, acc = pcall(api.register_option, id, spec)
         if not ok or acc ~= true then
             ok, acc = pcall(api.register_option, id, i18n.flatten_spec(spec))
         end
         if ok and acc == true then
-            pcall(api.on_change, id, apply)
+            pcall(api.on_change, id, function(value)
+                if applying then return end
+                apply(value)
+                if interactive and not hydrating then interactive() end
+            end)
             if type(api.get) == 'function' then
                 local gok, val = pcall(api.get, id)
                 if gok and val ~= nil then apply(val) end
@@ -847,6 +858,21 @@ local function register_options(now)
         end)
     end
 
+    reg('preset', {
+        type = 'choice', mod = P_MAIN.title, mod_id = P_MAIN.id,
+        label = T('战术 HUD 预设', 'Tactical HUD Preset'), default = 1,
+        choices = Presets.choices(T), description = T('选择预设以更新当前设置。', 'Select a preset to update current settings.'),
+    }, function(value)
+        local preset = tonumber(value)
+        CFG.preset = (preset == 2 or preset == 3 or preset == 4) and preset or 1
+    end, function()
+        if CFG.preset == 1 then return end
+        applying = true
+        Presets.apply(CFG.preset, api, ID, function(key, value) setters[key](value) end)
+        applying = false
+        ST.dedup = {}
+    end)
+
     -- Main Page
     reg('lang', {
         type = 'choice', mod = P_MAIN.title, mod_id = P_MAIN.id,
@@ -874,6 +900,13 @@ local function register_options(now)
     toggle('arc_show', P_MAIN, '中心弧形弹药/热量条', 'Center Curved Ammo/Heat Arc', true,
         '在准星下方显示分段弹药/装弹进度/能量过热与爆炸警示弧。', 'Show center curved segmented ammo, reload, heat & danger arc.',
         function(v) CFG.arc_show = v end)
+
+    toggle('stage_arc', P_MAIN, '分段换弹刻度弧与打断续接提示', 'Staged Reload Checkpoints & Resume Timer', true,
+        '显示已保存的换弹进度与剩余时间。', 'Show saved checkpoints and remaining reload time.',
+        function(value) CFG.stage_arc = value end)
+    toggle('bg_heat', P_MAIN, '后台激光/热能武器散热余温条', 'Background Heat Weapon Cooling Bar', true,
+        '显示收起武器的余温和就绪闪光。', 'Show stowed weapon heat and ready flash.',
+        function(value) CFG.bg_heat = value end)
 
     slider('arc_radius', P_MAIN, '弧形条半径', 'Center Arc Radius', 36, 84, 2, 52,
         '调整屏幕中心弧形条与准星的距离。', 'Curved arc radius around screen center.',
@@ -1106,6 +1139,7 @@ local function register_options(now)
     register_blast_options(reg, toggle, slider, P_BLST, T)
     register_compass_options(reg, toggle, slider, P_CMP, T)
     register_reticle_options(reg, toggle, slider, P_RET, T)
+    hydrating = false
 end
 
 -- ---------------------------------------------------------------- Constant-Count Shape Drawing Helpers
@@ -1128,7 +1162,27 @@ local function emit_blank_quad(cv)
     cv:triangle(0, 0, 0, 0, 0, 0, COL.INVIS)
 end
 
--- Always emits 36 + 36 + 12 + 2 = 86 quads (172 triangles) -> zero canvas rebuilds!
+local function cooling_strip(cv, ws, cx, cy, radius, sc)
+    if CFG.bg_heat == false or not ws.bg_heat_show then
+        for _ = 1, 24 do emit_blank_quad(cv) end
+        return
+    end
+    local flash = ws.bg_heat_flash or 0
+    local frac = flash > 0 and 1 or ws.bg_heat_frac
+    local rgb = flash > 0 and COL.FLASH or ws.bg_heat_locked and COL.DANGER or frac >= 0.65 and COL.WARN or COL.THRUST
+    local track = rgba(COL.SHADOW, flash > 0 and 105 * flash or 105)
+    local fill = rgba(rgb, flash > 0 and 255 * flash or 235)
+    local inner, outer = radius + 5.2 * sc, radius + 7.4 * sc
+    for index = 1, 12 do
+        local start = 109 - (index - 1) * 38 / 12
+        local finish = 109 - index * 38 / 12
+        emit_arc_quad(cv, cx, cy, inner, outer, start, finish, track)
+        local edge = math.max(finish, 109 - frac * 38)
+        if edge < start then emit_arc_quad(cv, cx, cy, inner, outer, start, edge, fill)
+        else emit_blank_quad(cv) end
+    end
+end
+
 local function draw_center_arc(cv, scr, ws, sc, now)
     if not cv then return end
     local show = (CFG.arc_show ~= false) and ws.visible and (ws.arc_mode ~= 'hidden')
@@ -1144,6 +1198,8 @@ local function draw_center_arc(cv, scr, ws, sc, now)
     local SPAN = A_START - A_END -- 78 deg
 
     local trk_used, fil_used, wrn_used, tick_used = 0, 0, 0, 0
+    local marks = show and CFG.stage_arc ~= false and ws.stage_marks
+    local paused = marks and ws.stage_active == 'paused'
 
     if show then
         local mode = ws.arc_mode
@@ -1248,7 +1304,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                 end
             else
                 local wf = ws.warn_start
-                if ws.danger_zone and wf and wf < 0.99 then
+                if not paused and ws.danger_zone and wf and wf < 0.99 then
                     local W_SEGS = 12
                     local w_a0 = A_START - wf * SPAN
                     local w_span = w_a0 - A_END
@@ -1278,7 +1334,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                     emit_arc_quad(cv, cx, cy, r_in - 1.2 * sc, r_out + 1.5 * sc, ta + 0.7, ta - 0.7, rgba(COL.FLASH, 245))
                     tick_used = tick_used + 1
                 end
-                if is_empty and ws.alert ~= 'ready' then
+                if not marks and is_empty and ws.alert ~= 'ready' then
                     local ca = A_START - 0.78 * SPAN
                     emit_arc_quad(cv, cx, cy, r_in - 0.8 * sc, r_out + 3.4 * sc, ca + 0.65, ca - 0.65, rgba(COL.RELOAD_EMPTY, 210))
                     tick_used = tick_used + 1
@@ -1301,10 +1357,28 @@ local function draw_center_arc(cv, scr, ws, sc, now)
         end
     end
 
+    if marks then
+        local progress = paused and ws.stage_saved_frac or ws.arc_frac
+        if paused then
+            local step = progress * SPAN / 12
+            for index = 1, 12 do
+                emit_arc_quad(cv, cx, cy, r_out + 1.4 * sc, r_out + 3.2 * sc,
+                    A_START - (index - 1) * step, A_START - index * step, rgba(COL.SAFE_MINT, 230))
+            end
+            wrn_used = 12
+        end
+        for _, mark in ipairs(marks) do
+            local angle = A_START - mark * SPAN
+            local color = progress >= mark and rgba(COL.FLASH, 250) or rgba(COL.WARN, 165)
+            emit_arc_quad(cv, cx, cy, paused and r_out or r_in - sc, r_out + 4 * sc, angle + 0.75, angle - 0.75, color)
+            tick_used = tick_used + 1
+        end
+    end
+    cooling_strip(cv, ws, cx, cy, r_out, sc)
     for _ = trk_used + 1, 36 do emit_blank_quad(cv) end
     for _ = fil_used + 1, 36 do emit_blank_quad(cv) end
     for _ = wrn_used + 1, 12 do emit_blank_quad(cv) end
-    for _ = tick_used + 1, 2 do emit_blank_quad(cv) end
+    for _ = tick_used + 1, 8 do emit_blank_quad(cv) end
 end
 
 -- ---------------------------------------------------------------- Right Cluster Layout & Rendering
@@ -1896,7 +1970,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
 end
 
 -- Layer 70: Deduped Row 1 Numbers (Rounds + Mags OR Held Stratagem Name) & Consumables Counts
-local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active, sc)
+local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active, sc, scr)
     if not cv then return end
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
@@ -1916,10 +1990,18 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         ws.alert or 'normal', ws.mags_low and 'L' or 'N',
         bp_active and '1' or '0',
         s_str, g_str)
+    local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
+    key = key .. '|' .. label
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
+    if label ~= '' then
+        local center = scr.w * 0.5
+        local top = scr.h * 0.5 + (21 + CFG.arc_dy + CFG.arc_radius) * sc
+        cv:text(label, center + 1, top + 1, {size=11 * sc, align='center', color=COL.SHADOW})
+        cv:text(label, center, top, {size=11 * sc, align='center', color=rgba(COL.WHITE, 215)})
+    end
     if show_ball then
         if held_sg.name and held_sg.name ~= '' then
             local b_sz = (#held_sg.name > 18) and (13 * sc) or (15 * sc)
@@ -2413,7 +2495,7 @@ local function frame(dt)
     -- 5. Draw high-layer deduped icon & text canvases
     pcall(draw_sg_icons, ST.canvases.sg_icons, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
     pcall(draw_hud_icons, ST.canvases.hud_icons, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc)
-    pcall(draw_hud_nums, ST.canvases.hud_nums, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc)
+    pcall(draw_hud_nums, ST.canvases.hud_nums, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
     pcall(draw_sg_time, ST.canvases.sg_time, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
     pcall(draw_bp_time, ST.canvases.bp_time, hx, hy, cluster_w, bp_mob, sc)
 

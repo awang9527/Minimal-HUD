@@ -1,6 +1,7 @@
 -- Minimal Tactical HUD v2.3 - Weapon Mode Decoder, Live Engine Reload Sync, C4 Belt Link & Unified Curved Arc Cells
 local M = {}
 
+local Stages = require('mods/minimal_hud/reload_stages')
 local ok_rr, Rigs = pcall(require, 'mods/minimal_hud/reload_rigs')
 if not ok_rr or type(Rigs) ~= 'table' then Rigs = nil end
 
@@ -367,6 +368,11 @@ local DEPOSIT_PACK_TYPES = {
     raqnyi  = { kind = 'belt',   weapon = 'b3246bb7' }, -- M-1000 Maxigun
 }
 
+local FUEL_TIDS = {
+    ['def25ee4']=true, ['104184f7']=true, ['0fe87029']=true, ['2166c7a1']=true,
+    ['15f1a9f0']=true, ['f8508b98']=true, ['66f5d393']=true, ['2ddd091d']=true,
+}
+local HEAT_SLOTS = {'primary', 'secondary', 'support'}
 local LASER_TYPES = {
     ['366d3622'] = 'LAS-99', ['17783758'] = 'LAS-44', ['d100e0c8'] = 'LAS-98',
     ['42a6b5ba'] = 'LAS-5',  ['feae4480'] = 'LAS-7',  ['d496b132'] = 'LAS-16',
@@ -756,6 +762,7 @@ function M.new()
         G = nil, N = nil,
     }
     local ST = {
+        paused_stage = {}, slot_entities = {}, weapon_ids = {}, heat_kind = {}, bg_heat = {},
         epoch = nil,
         quasar_cd = nil,
         epoch_charge = nil,
@@ -1399,6 +1406,52 @@ function M.new()
         return nil, nil
     end
 
+    local function make_stage(tid, weapon, rounds, empty, heat, shell)
+        local cap = tonumber(weapon.capacity)
+        local tactical = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, false, 0, ST.learned_reload)
+        local duration = estimate_reload_dur(tid, weapon.entity, weapon.slot, cap, weapon.ammo_type, heat, true, 0, ST.learned_reload)
+        local marks, is_shell = Stages.resolve(tid, empty, shell, heat, weapon.ammo_type, cap, rounds, tactical, duration)
+        if not marks then return end
+        return { marks=marks, is_shell=is_shell, tid=tid, cap=cap, start=rounds, heat=heat, empty=empty,
+            duration=empty and duration or tactical, saved=0, progress=0 }
+    end
+
+    local function checkpoint(stage, phase, rounds)
+        if not stage or stage.is_shell then return 0 end
+        local index = Stages.stage_from_frac(stage.marks, stage.progress) - 1
+        if phase ~= 0 then index = math.max(index, math.max(1, math.floor(phase))) end
+        if stage.tid == '7bfb2e06' and stage.empty and rounds and rounds > 0 then
+            index = rounds < (stage.cap or 10) and 1 or 2
+        end
+        return stage.marks[math.min(index, #stage.marks)] or 0
+    end
+
+    local function pause_stage(st, phase, rounds)
+        local stage = st.stage
+        if stage and stage.is_shell and st.entity and rounds and rounds > stage.start and rounds < st.cap then
+            stage.saved = (rounds - stage.start) / (st.cap - stage.start)
+            stage.progress, stage.loaded = stage.saved, rounds
+            ST.paused_stage[st.entity] = stage
+            return
+        end
+        local saved = checkpoint(stage, phase, rounds)
+        if st.entity and saved > 0 and not st.shell_mode then
+            stage.saved, stage.progress = saved, saved
+            stage.had_phase = phase ~= 0
+            ST.paused_stage[st.entity] = stage
+        end
+    end
+
+    local function switch_weapon(weapon)
+        local st = ST.rld
+        local entity, slot = weapon and weapon.entity, weapon and weapon.slot
+        if entity ~= st.entity or slot ~= st.slot then
+            if st.active then pause_stage(st, st.live_phase or 0, st.last_r) end
+            st.active, st.stage, st.shell_mode = false, nil, false
+            st.entity, st.slot, st.flash_until = entity, slot, 0
+        end
+    end
+
     local function update_reload(me, w, now, tid, is_heat_bar, no_empty_rld, world)
         local st = ST.rld
         local rtab = type(w.reload) == 'table' and w.reload or nil
@@ -1409,19 +1462,55 @@ function M.new()
         local raw_el = rtab and tonumber(rtab.elapsed) or nil
         local spd_now = clamp((rtab and tonumber(rtab.speed)) or 1.0, 0.4, 3.0)
 
-        if ent ~= st.entity or slot ~= st.slot then
-            st.active = false
-            st.entity, st.slot = ent, slot
-            st.flash_until = 0
+        local phase = (rtab and tonumber(rtab.phase)) or 0
+        local saved = ST.paused_stage[ent]
+        local shell = not is_heat_bar and (w.ammo_type == 'rounds' or tid == 'e1f10066' or tid == '3b60cae4')
+            and cap and cap >= 3 and tid ~= '7bfb2e06' and not (tid == '3b60cae4' and rounds == 0)
+        if saved and tid and saved.tid ~= tid then
+            local resolved = make_stage(tid, w, saved.start, saved.empty, is_heat_bar, shell)
+            if resolved and not resolved.is_shell then
+                resolved.progress, resolved.initial_heat = saved.progress, saved.initial_heat
+                resolved.saved = checkpoint(resolved, phase, rounds)
+                resolved.progress = resolved.saved
+            end
+            saved = resolved and resolved.saved > 0 and resolved or nil
+            ST.paused_stage[ent] = saved
         end
+        if saved and saved.is_shell and (rounds ~= saved.loaded or cap ~= saved.cap) then
+            ST.paused_stage[ent], saved = nil, nil
+        end
+        if saved and not saved.is_shell and phase ~= 0 then
+            saved.saved = checkpoint(saved, phase, rounds)
+            saved.progress, saved.had_phase = saved.saved, true
+        end
+        if saved and not saved.is_shell and phase == 0 and not active and rtab then
+            local heat = saved.heat and type(w.heat) == 'table' and heat_frac(w.heat)
+            if (heat and (heat <= 0.05 or (saved.initial_heat and heat < saved.initial_heat - 0.15)))
+                or (not saved.heat and rounds and (rounds > saved.start or (cap and rounds >= cap)
+                    or (saved.had_phase and saved.empty and rounds > 0))) then
+                ST.paused_stage[ent], saved = nil, nil
+            end
+        end
+        if not saved and not st.active and phase ~= 0 and ent then
+            local stage = make_stage(tid, w, rounds or 0, true, is_heat_bar, shell)
+            if stage and not stage.is_shell then
+                stage.saved = checkpoint(stage, phase, rounds)
+                stage.progress = stage.saved
+                stage.had_phase = true
+                stage.initial_heat = is_heat_bar and type(w.heat) == 'table' and heat_frac(w.heat)
+                ST.paused_stage[ent], saved = stage, stage
+            end
+        end
+        st.live_phase = phase
 
         if active and not st.active then
             if not tid then WM.next_read = 0 end
             local r0 = rounds or 0
-            local phase0 = (rtab and tonumber(rtab.phase)) or 0
+            local phase0 = phase
             local resumed_bolt = (not is_heat_bar) and (phase0 ~= 0 and r0 > 0)
             local resumed_stage = (not is_heat_bar) and (phase0 ~= 0)
             local raw_empty = (r0 == 0) or resumed_bolt
+            if saved then raw_empty = saved.empty end
             local style_empty = (not no_empty_rld) and raw_empty
             local dur_empty = raw_empty
             local base_dur, key, ent_key = estimate_reload_dur(
@@ -1435,16 +1524,18 @@ function M.new()
                 end
             end
 
-            local is_shell_gun = (not is_heat_bar) and (w.ammo_type == 'rounds')
-                and (cap ~= nil and cap >= 3)
-                and (tid ~= '7bfb2e06')
-                and not (tid == '3b60cae4' and r0 == 0)
+            st.stage = saved or make_stage(tid, w, r0, raw_empty, is_heat_bar, shell)
+            if saved then
+                ST.paused_stage[ent] = nil
+                base_dur = saved.duration * (1 - saved.saved)
+            end
             local skey = (tid or (tostring(slot or '?') .. ':' .. tostring(cap or 0))) .. ':S'
 
             st.active = true
             st.start_t = now
             st.start_rounds = r0
             st.start_heat = (is_heat_bar and type(w.heat) == 'table') and heat_frac(w.heat) or nil
+            if st.stage then st.stage.initial_heat = st.start_heat end
             st.last_r = r0
             st.cap = cap or 0
             st.base_dur = base_dur
@@ -1459,9 +1550,9 @@ function M.new()
             st.ammo_type = w.ammo_type
             st.is_empty = style_empty
             st.is_heat = (is_heat_bar == true)
-            st.resumed = resumed_stage
+            st.resumed = resumed_stage or saved ~= nil
             st.last_kind = style_empty and 'empty' or 'tactical'
-            st.shell_mode = is_shell_gun
+            st.shell_mode = st.stage and st.stage.is_shell or false
             st.shell_dur = ST.learned_reload[skey] or 0.52
             st.shell_t = 0
             st.flash_until = 0
@@ -1482,7 +1573,7 @@ function M.new()
                 st.hub_el_start = raw_el
                 st.hub_el_anim = (ST.el_prescaled == false) and (raw_el * spd_now) or raw_el
                 st.hub_el_t = now
-                st.peak_el = st.hub_el_anim
+                st.peak_el = saved and 0 or st.hub_el_anim
             else
                 st.has_hub_el = false
                 st.hub_el_raw = 0
@@ -1494,20 +1585,21 @@ function M.new()
         elseif st.active and not active then
             local wall_el = math.max(0, now - st.start_t) * (st.spd or 1.0)
             local measured = (st.peak_el and st.peak_el > 0.35) and st.peak_el or wall_el
-            local completed = (rounds and rounds > st.start_rounds)
+            local completed = phase == 0 and rounds and rounds > st.start_rounds
             if st.is_heat then
                 local cur_h = (type(w.heat) == 'table') and heat_frac(w.heat) or nil
-                completed = (cur_h ~= nil and (cur_h <= 0.05 or (st.start_heat ~= nil and cur_h < st.start_heat - 0.15)))
-            end
-            local end_phase = (rtab and tonumber(rtab.phase)) or 0
-            if not completed and st.resumed and end_phase == 0 and measured >= 0.45 then
+                completed = phase == 0 and cur_h ~= nil and (cur_h <= 0.05 or (st.start_heat and cur_h < st.start_heat - 0.15))
+            elseif st.shell_mode then
+                completed = rounds and cap and rounds >= cap
+            elseif st.resumed and phase == 0 and rounds and rounds > 0 and (st.dur_empty or (cap and rounds >= cap)) then
                 completed = true
             end
+            if not completed then pause_stage(st, phase, rounds) end
             if st.shell_mode and completed and st.full_t and tid then
                 local close_d = clamp(wall_el - st.full_t, 0.07, 2.5)
                 ST.learned_reload[tid .. ':C'] = close_d
             end
-            if not st.shell_mode and completed and measured >= 0.45 and measured <= 10.0 then
+            if not st.shell_mode and not st.resumed and completed and measured >= 0.45 and measured <= 10.0 then
                 if st.key then
                     local prev = ST.learned_reload[st.key]
                     ST.learned_reload[st.key] = prev and (prev * 0.25 + measured * 0.75) or measured
@@ -1517,19 +1609,28 @@ function M.new()
                     ST.learned_reload[st.ent_key] = prev_e and (prev_e * 0.25 + measured * 0.75) or measured
                 end
             end
-            if completed or (st.resumed and (now - st.start_t) >= 0.30) then
+            if completed then
                 st.flash_until = now + 0.22
             end
-            st.active = false
+            st.active, st.stage = false, nil
         end
 
         if st.active then
             if not st.tid_bound and tid ~= nil then
                 st.tid_bound = true
+                local previous = st.stage
+                st.stage = make_stage(tid, w, st.start_rounds, st.dur_empty, st.is_heat, shell)
+                if st.stage and previous then
+                    st.stage.initial_heat, st.stage.progress = st.start_heat, previous.progress
+                    if previous.saved > 0 then st.stage.saved = checkpoint(st.stage, st.phase0, rounds) end
+                end
+                st.shell_mode = st.stage and st.stage.is_shell or false
                 local new_dur, new_key, new_ek = estimate_reload_dur(
                     tid, ent, slot, cap, st.ammo_type, st.is_heat, st.dur_empty, st.phase0, ST.learned_reload)
                 local lhit = (ST.learned_reload[new_key] ~= nil) or (new_ek ~= nil and ST.learned_reload[new_ek] ~= nil)
-                if not lhit then
+                if st.stage and st.stage.saved > 0 then
+                    new_dur = st.stage.duration * (1 - st.stage.saved)
+                elseif not lhit then
                     if st.resumed and st.start_rounds > 0 and not st.is_heat then
                         new_dur = math.min(new_dur, 0.95)
                     elseif st.resumed then
@@ -1572,6 +1673,7 @@ function M.new()
                     end
                     local scale_mul = (ST.el_prescaled == false) and spd or 1.0
                     if math.abs(raw_el - st.hub_el_raw) > 1e-4 then
+                        if raw_el < st.hub_el_start then st.hub_el_start = 0 end
                         st.hub_el_raw = raw_el
                         st.hub_el_anim = raw_el * scale_mul
                         st.hub_el_t = now
@@ -1579,6 +1681,10 @@ function M.new()
                 end
                 local interp = clamp(now - st.hub_el_t, 0, 0.14) * spd
                 el = st.hub_el_anim + interp
+                if st.stage and st.stage.saved > 0 then
+                    local origin = st.hub_el_start * (ST.el_prescaled == false and spd or 1)
+                    el = math.max(0, el - origin)
+                end
             else
                 el = wall_dt * spd
             end
@@ -1586,7 +1692,9 @@ function M.new()
 
             local prev_r = st.last_r
             local delta = (rounds and prev_r) and (rounds - prev_r) or 0
-            if delta == 1 and cap and cap >= 3 and rounds < cap and tid ~= '7bfb2e06' then
+            if delta == 1 and cap and cap >= 3 and rounds < cap and tid ~= '7bfb2e06'
+                and not (tid == '3b60cae4' and st.start_rounds == 0) then
+                if not st.shell_mode then st.stage = make_stage(tid, w, st.start_rounds, st.dur_empty, st.is_heat, true) end
                 if st.shell_mode and el > st.shell_t + 0.12 then
                     local sd = clamp(el - st.shell_t, 0.22, 1.50)
                     st.shell_dur = st.shell_dur * 0.35 + sd * 0.65
@@ -1594,8 +1702,8 @@ function M.new()
                 end
                 st.shell_mode = true
                 st.shell_t = el
-                if cap > 0 and rounds >= cap then st.full_t = el end
             end
+            if st.shell_mode and rounds and cap and rounds >= cap and not st.full_t then st.full_t = el end
             if rounds and (not st.last_r or rounds > st.last_r) then st.last_r = rounds end
 
             -- Path 1: Live Game Engine Animation Layer-11 Sync (syncs 100% on the VERY FIRST reload!)
@@ -1637,11 +1745,13 @@ function M.new()
                         or (st.anim_last and anim_e < st.anim_last - 0.05)))
                     if st.anim_st == nil then
                         st.anim_floor = 0
+                        st.anim_origin = st.stage and st.stage.saved > 0 and anim_e or 0
                     elseif cut then
+                        st.anim_origin = 0
                         st.anim_floor = clamp(st.anim_prog or 0, 0, 0.92)
                     end
                     st.anim_st, st.anim_len, st.anim_last = anim_st, anim_len, anim_e
-                    local seg_p = clamp(anim_e / eff_len, 0, 1)
+                    local seg_p = clamp((anim_e - st.anim_origin) / math.max(0.01, eff_len - st.anim_origin), 0, 1)
                     local a_prog = (st.anim_floor or 0) + (1 - (st.anim_floor or 0)) * seg_p
                     st.anim_prog = math.max(st.anim_prog or 0, a_prog)
                     return true, clamp(st.anim_prog, 0.01, 0.99), false, st.last_kind
@@ -1651,19 +1761,136 @@ function M.new()
             -- Path 2: Fallback timed tracker
             if st.shell_mode and rounds and cap and cap > 0 then
                 local sub = clamp((el - st.shell_t) / math.max(0.22, st.shell_dur), 0, 0.96)
-                return true, clamp((rounds + sub) / cap, 0, 0.99), false, st.last_kind
+                return true, clamp((rounds - st.start_rounds + sub) / math.max(1, cap - st.start_rounds), 0, 0.99), false, st.last_kind
             end
             return true, clamp(el / math.max(0.45, st.base_dur), 0.01, 0.99), false, st.last_kind
         end
 
+        local paused = ST.paused_stage[ent]
+        if paused and not paused.is_shell then Stages.publish(ST.out, paused, true, spd_now) end
         if now < st.flash_until then
             return true, 1.0, true, st.last_kind
         end
         return false, 0, false, nil
     end
 
+    local function heat_kind(weapon, tid)
+        local entity = weapon.entity
+        local kind = ST.heat_kind[entity]
+        local heat = type(weapon.heat) == 'table' and weapon.heat
+        if FUEL_TIDS[tid] then
+            kind = 'fuel'
+        elseif LASER_TYPES[tid] then
+            kind = 'heat'
+        elseif heat and ((tonumber(heat.warn) or 0) > 0 or (tonumber(heat.overheat) or 0) > 0) then
+            kind = 'heat'
+        elseif not kind and heat then
+            if (tonumber(heat.sinks_max) or 0) > 0 or (tonumber(weapon.mags) or 0) > 0 then
+                kind = 'fuel'
+            elseif weapon.ammo_type == 'heat' or heat.locked ~= nil then
+                kind = 'heat'
+            end
+        end
+        if entity then ST.heat_kind[entity] = kind end
+        return kind
+    end
+
+    local function update_slot(slot, weapon, held, now)
+        local item = ST.bg_heat[slot]
+        local entity = weapon and weapon.entity or ST.slot_entities[slot]
+        if not entity then return end
+        local previous = ST.slot_entities[slot]
+        if previous and entity ~= previous then
+            ST.heat_kind[previous], ST.weapon_ids[previous], ST.paused_stage[previous] = nil, nil, nil
+            if ST.quasar_cd and ST.quasar_cd.entity == previous then ST.quasar_cd = nil end
+            ST.bg_heat[slot], item = nil, nil
+        end
+        ST.slot_entities[slot] = entity
+        local tid = (weapon and weapon.tid) or ST.weapon_ids[entity]
+        if weapon and heat_kind(weapon, tid) ~= 'heat' then
+            ST.bg_heat[slot] = nil
+            return
+        end
+        local heat = weapon and type(weapon.heat) == 'table' and weapon.heat or nil
+        local raw = heat and heat_frac(heat)
+        local quasar = tid == '366d3622' or (ST.quasar_cd and ST.quasar_cd.entity == entity) or false
+        if not item then
+            if not raw and not (quasar and heat and heat.locked) then return end
+            item = {entity=entity, heat_kind='heat', peak_frac=0, last_frac=raw or 1,
+                time=now, rate=0.11, locked=false, flash_until=0}
+            ST.bg_heat[slot] = item
+        end
+        item.is_quasar = quasar
+        local delta = math.max(0, now - item.time)
+        local locked = item.locked
+        if heat and heat.locked ~= nil then locked = heat.locked == true or heat.locked == 1 end
+        if heat and (tonumber(heat.overheat) or 0) > 0 and (tonumber(heat.value) or 0) >= tonumber(heat.overheat) then
+            locked = true
+        end
+        local frac = raw or item.last_frac
+        if held then
+            if item.held and raw and delta > 0 then
+                local rate = (item.last_frac - raw) / delta
+                if rate > 0 and rate <= 1 then item.rate = rate end
+            end
+            item.flash_until = 0
+        elseif not raw or raw == item.raw then
+            frac = math.max(0, item.last_frac - delta * (quasar and 1 / QUASAR_COOLDOWN_EST or item.rate))
+        end
+        if quasar and locked and not (heat and heat.charging == true) then
+            local cd = ST.quasar_cd
+            if not cd or cd.entity ~= entity or now < cd.started then
+                cd = {entity=entity, started=now}
+                ST.quasar_cd = cd
+            end
+            if not raw or raw == 0 or raw == 1 then
+                frac = math.min(frac > 0 and frac or 1, clamp(1 - (now - cd.started) / QUASAR_COOLDOWN_EST, 0, 1))
+            end
+        elseif quasar and not locked and ST.quasar_cd and ST.quasar_cd.entity == entity then
+            ST.quasar_cd = nil
+        end
+        if frac >= 0.12 or locked then
+            item.flashed, item.flash_until = false, 0
+        end
+        item.peak_frac = math.max(item.peak_frac, frac)
+        item.was_locked = item.was_locked or locked
+        if frac <= 0.015 and not locked and not item.flashed and (item.peak_frac >= 0.12 or item.was_locked) then
+            item.flashed, item.peak_frac, item.was_locked = true, 0, false
+            if not held then item.flash_until = now + 0.65 end
+        end
+        item.time, item.held, item.last_frac, item.locked = now, held, frac, locked
+        item.raw = raw or item.raw
+        if held or (frac <= 0.015 and not locked and now >= item.flash_until) then return end
+        local flash = clamp((item.flash_until - now) / 0.65, 0, 1)
+        local out = ST.out
+        if not out.bg_heat_show or flash > out.bg_heat_flash or (flash == out.bg_heat_flash and
+            ((locked and not out.bg_heat_locked) or (locked == out.bg_heat_locked and frac > out.bg_heat_frac))) then
+            out.bg_heat_show, out.bg_heat_slot, out.bg_heat_frac = true, slot, frac
+            out.bg_heat_locked, out.bg_heat_flash = locked, flash
+        end
+    end
+
+    local function background(me, held, now, silo)
+        local loadout = type(me.loadout) == 'table' and me.loadout
+        for _, slot in ipairs(HEAT_SLOTS) do
+            local current = not silo and held and held.slot == slot
+            local weapon = current and held or (loadout and loadout[slot])
+            if silo and type(weapon) == 'table' and weapon.entity == held.entity then weapon = nil end
+            update_slot(slot, type(weapon) == 'table' and weapon or nil, current, now)
+        end
+    end
+
+    local function clear_output()
+        Stages.clear(ST.out)
+        ST.out.bg_heat_show, ST.out.bg_heat_frac, ST.out.bg_heat_locked = false, 0, false
+        ST.out.bg_heat_flash, ST.out.bg_heat_slot = 0, nil
+    end
+
     local function reset()
         wm_reset()
+        clear_output()
+        ST.paused_stage, ST.slot_entities, ST.weapon_ids, ST.heat_kind, ST.bg_heat = {}, {}, {}, {}, {}
+        ST.rld.stage, ST.rld.entity, ST.rld.slot = nil, nil, nil
         ST.quasar_cd = nil
         ST.epoch_charge = nil
         ST.rld.active = false
@@ -1680,20 +1907,17 @@ function M.new()
     local function evaluate(m, me, now, _dt, scene_ok, bp_dep, world, has_c4_sg, has_supply_sg, session_ready)
         local o = ST.out
         o.rpm_text = nil
+        clear_output()
         if not (m and m.in_mission and type(me) == 'table' and me.life ~= 'dead') then
+            if ST.epoch ~= nil or ST.rld.active or next(ST.slot_entities) then reset(); ST.epoch = nil end
             o.visible = false
             o.holding_item = false
             o.arc_mode = 'hidden'
             return o
         end
         if ST.epoch ~= m.epoch then
+            reset()
             ST.epoch = m.epoch
-            ST.quasar_cd = nil
-            ST.epoch_charge = nil
-            ST.rld.active = false
-            ST.rld.flash_until = 0
-            ST.bp_peak = {}
-            ST.pack_cache = { ent = nil, sess = nil, goid = nil, kind = nil, weapon = nil, next_t = 0, tried = {} }
         end
 
         -- Extract backpack deposit counts & classify exact backpack type (C4 / Supply / Ammo / Belt)
@@ -1719,7 +1943,9 @@ function M.new()
         end
 
         local w = me.weapon
+        switch_weapon(type(w) == 'table' and w or nil)
         if type(w) ~= 'table' then
+            background(me, nil, now)
             if WM.last_id ~= nil then release_weapon() end
             o.tid, o.mode_icon1, o.mode_icon2, o.mode_unsafe = nil, nil, nil, false
             o.visible = false
@@ -1731,15 +1957,19 @@ function M.new()
         -- Resolve WM early so Dec 8 Tactical Belt slots (slot_1c / slot_20) identify B/MD C4 Detonator immediately
         local is_extra_slot = TACTICAL_BELT_SLOTS[w.slot] == true
         local dec = update_wm(m, me, now, session_ready or scene_ok, pack_kind)
-        local tid = dec and dec.tid or nil
+        local tid = (dec and dec.tid) or w.tid
         if not tid and scene_ok and world and w.entity and silo_shape(w)
             and (WM.reason == 'ambiguous' or WM.reason == 'type' or WM.reason == 'generic' or WM.reason == 'schema')
             and ST.read_anim(now, me, w, world, SILO_ID, ST.epoch) then
             tid = SILO_ID
         end
+        if w.entity and tid and tid ~= SILO_ID and (w.slot == 'primary' or w.slot == 'secondary' or w.slot == 'support') then
+            ST.weapon_ids[w.entity] = tid
+        end
+        background(me, w, now, tid == SILO_ID)
         if tid == SILO_ID and silo_shape(w) then
             ST.rld.active, ST.rld.is_empty, ST.rld.flash_until = false, false, 0
-            ST.epoch_charge, ST.quasar_cd, WM.missing_since = nil, nil, nil
+            ST.epoch_charge, WM.missing_since = nil, nil
             o.tid, o.visible, o.holding_item = SILO_ID, true, false
             o.arc_mode, o.arc_frac, o.cells_total, o.cells_filled = 'ballistic', 1, 1, 1
             o.reload_kind, o.warn_start, o.crit_mark = nil, nil, nil
@@ -1795,17 +2025,8 @@ function M.new()
         local is_quasar = (tid == '366d3622') or (LASER_TYPES[tid] == 'LAS-99')
         local is_nova = (tid == '17783758')
 
-        if is_quasar and (heat_locked or overheat) and (not h or h.charging ~= true) then
-            local cd = ST.quasar_cd
-            if not cd or cd.entity ~= w.entity or now < cd.started then
-                cd = { entity = w.entity, started = now }
-                ST.quasar_cd = cd
-            end
-            if not hf or hf == 0 or hf == 1 then
-                hf = clamp(1 - (now - cd.started) / QUASAR_COOLDOWN_EST, 0.01, 1)
-            end
-        elseif ST.quasar_cd and ST.quasar_cd.entity == w.entity and not heat_locked and not overheat then
-            ST.quasar_cd = nil
+        if is_quasar and ST.quasar_cd and ST.quasar_cd.entity == w.entity and (not hf or hf == 0 or hf == 1) then
+            hf = clamp(1 - (now - ST.quasar_cd.started) / QUASAR_COOLDOWN_EST, 0.01, 1)
         end
 
         -- Read raw charge (Hub w.charge table or number)
@@ -1854,14 +2075,7 @@ function M.new()
         end
 
         -- Flame fuel detection (heat field with NO overheat/warn threshold and positive sinks/mags)
-        -- Guard h_warn so new laser rifles (e.g. LAS-22 Shear / CE-96 Lasgun) are never misclassified as fuel
-        local h_warn = h and tonumber(h.warn) or nil
-        local is_fuel = false
-        if has_heat and not (h_over and h_over > 0) and not (h_warn and h_warn > 0) then
-            local sm = h and tonumber(h.sinks_max) or nil
-            local mm = tonumber(w.mags)
-            if (sm and sm > 0) or (mm and mm > 0) then is_fuel = true end
-        end
+        local is_fuel = has_heat and heat_kind(w, tid) == 'fuel'
 
         -- 2. Reload check (heat-bar, single-shot & backpack-fed support weapons always use default reload bar)
         -- Avoid falsely binding a 4-box Supply Pack onto support melee weapons (CQC-1 / CQC-9 / CQC-20 / BOM-30)
@@ -1878,6 +2092,17 @@ function M.new()
         ))
         local no_empty_rld = is_heat_bar or is_bp_weapon or (cap ~= nil and cap <= 1)
         local rld_show, rld_frac, rld_flash, rld_kind = update_reload(me, w, now, tid, is_heat_bar, no_empty_rld, world)
+        local stage = ST.rld.stage
+        if stage and ST.rld.active then
+            if stage.is_shell then
+                stage.duration = (ST.rld.anim_first or 0.8) + math.max(0, ST.rld.cap - stage.start - 1)
+                    * (ST.rld.anim_shell or ST.rld.shell_dur) + (ST.rld.anim_close or 0.32)
+            end
+            stage.progress = math.max(stage.progress, stage.saved + (1 - stage.saved) * rld_frac)
+            stage.progress = math.max(stage.progress, checkpoint(stage, ST.rld.live_phase, rounds))
+            rld_frac = stage.progress
+            Stages.publish(o, stage, false, ST.rld.spd)
+        end
         o.reload_kind = rld_show and rld_kind or nil
 
         -- Track matching backpack pool per weapon entity (strictly matches pack to weapon; never steals Supply/C4 into launchers)

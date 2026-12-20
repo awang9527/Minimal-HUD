@@ -11,15 +11,26 @@ api.register_option = function(key, spec)
     return true
 end
 api.get = function(key)
+    if key == prefix..'preset' then return 4 end
     if key == prefix..'open_modules' then obsolete = obsolete + 1; return true end
     if key == prefix..'ret_on' then return false end
     return options[key] and options[key].default
 end
-api.set = function() writes = writes + 1; return true end
+local written, duplicate = {}, false
+api.set = function(key, value)
+    writes = writes + 1
+    if written[key] ~= nil then duplicate = true end
+    written[key] = value
+    settings[key](value)
+    set('preset', 4)
+    return true
+end
 mission.in_mission = false
 require('mods/minimal_hud/main')
 frames(5)
-assert(total == 104, 'option count '..total)
+assert(total == 107 and writes == 0, 'option count '..total)
+local preset = options[prefix..'preset']
+assert(preset.default == 1 and preset.type == 'choice' and #preset.choices == 4 and preset.mod_id == prefix..'main')
 for _, name in ipairs(expected) do
     assert(pages[prefix..name], name)
     pages[prefix..name] = nil
@@ -37,6 +48,35 @@ set('ret_on', false); frames(2)
 assert(not layers[63].images.ui_ret_dot, 'native reticle switch off')
 MDL.panel.visible = true
 frames(6)
-assert(total == 104 and writes == 0 and obsolete == 0 and #errors == 0)
+assert(total == 107 and writes == 0 and obsolete == 0 and #errors == 0)
+for choice = 2, 4 do
+    written, writes = {}, 0
+    set('preset', choice)
+    local function expect(keys, value)
+        for key in keys:gmatch('%S+') do
+            assert(written[prefix..key] == value, choice..' '..key)
+            written[prefix..key] = nil
+        end
+    end
+    expect('enabled arc_show stage_arc bg_heat show_resup_sg nade_auto ret_on', true)
+    expect('bl_net_stats', false)
+    expect('only_lo_sg', choice ~= 4)
+    expect('ret_dmr pickup_on bl_on', choice == 4)
+    expect('bp_boost mech_on mech_parts_on veh_on veh_fuel_on veh_seats_on veh_ammo_on tether_on tgt_on fld_on cmp_on', choice ~= 2)
+    if choice ~= 2 then
+        expect('tgt_t2 tgt_t3 tgt_t4 tgt_marks tgt_zones cmp_main cmp_side cmp_bases cmp_pins cmp_team_pins fld_sentry fld_veh fld_turret', true)
+        expect('tgt_direct', choice == 3)
+        expect('cmp_mates tgt_t1', choice == 4)
+        expect('cmp_ext', choice - 2)
+    end
+    if choice == 4 then
+        expect('show_ammo show_stim show_gren show_supply bl_arc bl_land bl_circ bl_inner bl_nade bl_nblast bl_pri bl_sec bl_ball bl_strat bl_haz bl_fp', true)
+        expect('pickup_hz bl_sup', 2)
+    end
+    assert(not duplicate and not next(written))
+    local before = writes
+    set('preset', 1)
+    assert(writes == before)
+end
 shutdown()
-return '9 native pages / 104 settings; 10 toggles; no launcher, stale key reads or writes'
+return '9 native pages / 107 settings; saved preset zero writes, all preset values and callback guards PASS'

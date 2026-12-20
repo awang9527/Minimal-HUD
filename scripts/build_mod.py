@@ -33,6 +33,8 @@ LUA_MODULES = [
     ('src/stamina.lua', 'mods/minimal_hud/stamina', False),
     ('src/stratagems.lua', 'mods/minimal_hud/stratagems', False),
     ('src/reload_rigs.lua', 'mods/minimal_hud/reload_rigs', False),
+    ('src/reload_stages.lua', 'mods/minimal_hud/reload_stages', False),
+    ('src/presets.lua', 'mods/minimal_hud/presets', False),
     ('src/weapon_state.lua', 'mods/minimal_hud/weapon_state', False),
     ('src/supply_3d.lua', 'mods/minimal_hud/supply_3d', False),
     ('src/vehicle_hud.lua', 'mods/minimal_hud/vehicle_hud', False),

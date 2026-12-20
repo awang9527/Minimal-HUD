@@ -21,6 +21,7 @@ for candidate in (
         sys.path.insert(0, str(candidate))
 
 ALL_PROBES = [
+    'v290_features_probe.lua',
     'support_modes_probe.lua',
     'orbital_probe.lua',
     'silo_probe.lua',
@@ -45,6 +46,7 @@ RETICLE_PREFIX_PROBES = {
 }
 
 DUMP_PROBES = {
+    'v290_features_probe.lua',
     'mode_probe.lua',
     'continuity_probe.lua',
     'inventory_probe.lua',
