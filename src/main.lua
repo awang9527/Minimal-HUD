@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.6'
+local VERSION = 'minimal_hud v2.9.7'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -1166,6 +1166,15 @@ local function emit_blank_quad(cv)
     cv:triangle(0, 0, 0, 0, 0, 0, COL.INVIS)
 end
 
+-- Split target alpha into (soft 1px AA halo, exact-composited core) so curved triangle edges stay smooth without MSAA
+local function aa_pair(rgb, a)
+    local ca = clamp(math.floor(a + 0.5), 0, 255)
+    local ha = math.floor(ca * 0.34 + 0.5)
+    local denom = 1 - ha / 255
+    local ma = (denom > 0.05) and clamp(math.floor((ca - ha) / denom + 0.5), 0, 255) or ca
+    return p_col(rgb[1], rgb[2], rgb[3], ha), p_col(rgb[1], rgb[2], rgb[3], ma)
+end
+
 local function heat_slot_rgb(slot)
     if slot == 'secondary' then return COL.HEAT_SEC end
     if slot == 'support' then return COL.HEAT_SUP end
@@ -1174,7 +1183,7 @@ end
 
 local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi, cx, cy, inner, outer, now)
     if not show then
-        for _ = 1, 24 do emit_blank_quad(cv) end
+        for _ = 1, 28 do emit_blank_quad(cv) end
         return
     end
     local fl = flash or 0
@@ -1198,9 +1207,9 @@ local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi,
     end
     local track = rgba(track_rgb, track_a)
     local fill = rgba(rgb, fill_a)
-    for index = 1, 12 do
-        local start = 109 - (index - 1) * 38 / 12
-        local finish = 109 - index * 38 / 12
+    for index = 1, 14 do
+        local start = 109 - (index - 1) * 38 / 14
+        local finish = 109 - index * 38 / 14
         emit_arc_quad(cv, cx, cy, inner, outer, start, finish, track)
         local edge = math.max(finish, 109 - frac * 38)
         if edge < start then emit_arc_quad(cv, cx, cy, inner, outer, start, edge, fill)
@@ -1210,7 +1219,7 @@ end
 
 local function cooling_strip(cv, ws, cx, cy, radius, sc, now)
     if CFG.bg_heat == false then
-        for _ = 1, 48 do emit_blank_quad(cv) end
+        for _ = 1, 56 do emit_blank_quad(cv) end
         return
     end
     local multi = (ws.bg_heat_count or 0) >= 2
@@ -1229,52 +1238,71 @@ local function draw_center_arc(cv, scr, ws, sc, now)
     local r_mid = (CFG.arc_radius or 52) * sc
     local half_th = 2.75 * sc
     local r_in, r_out = r_mid - half_th, r_mid + half_th
+    local px_unit = 1.0 / math.max(1.0, scr.scale or 1.0)
+    local aa = 1.15 * px_unit
+    local r_in_aa, r_out_aa = r_in - aa, r_out + aa
 
     -- Arc sweeps left-to-right across bottom smile: 129 deg -> 51 deg (78 deg total span)
     local A_START, A_END = 129.0, 51.0
     local SPAN = A_START - A_END -- 78 deg
 
-    local trk_used, fil_used, wrn_used, tick_used = 0, 0, 0, 0
+    local trk_h_used, trk_used, fil_h_used, fil_used, wrn_used, tick_used = 0, 0, 0, 0, 0, 0
     local marks = show and CFG.stage_arc ~= false and ws.stage_marks
     local paused = marks and ws.stage_active == 'paused'
 
     if show then
         local mode = ws.arc_mode
         if mode == 'ballistic' then
-            local N = clamp(math.floor(ws.cells_total or 1), 1, 36)
+            local N = clamp(math.floor(ws.cells_total or 1), 1, 40)
             local gap = (N == 1) and 0 or ((N <= 16) and 1.6 or 0.9)
             local step_a = SPAN / N
-            local sub = ws.mode_icon1 == 'solo_silo' and 32 or math.max(1, math.min(6, math.floor(36 / N)))
+            local sub = ws.mode_icon1 == 'solo_silo' and 40 or math.max(1, math.min(8, math.floor(40 / N)))
             local filled = clamp(ws.cells_filled or 0, 0, N)
             local f_rgb = (ws.alert == 'red' and COL.DANGER)
                        or (ws.alert == 'warn' and COL.WARN)
                        or (ws.over_cap and COL.FLASH)
                        or COL.WHITE
-            local col_trk = p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 92)
-            local col_fil = p_col(f_rgb[1], f_rgb[2], f_rgb[3], 235)
+            local col_trk_aa, col_trk = aa_pair(COL.TRACK, 92)
+            local col_fil_aa, col_fil = aa_pair(f_rgb, 235)
 
             for i = 1, N do
                 local ca0 = A_START - (i - 1) * step_a - (i == 1 and 0 or gap * 0.5)
                 local ca1 = A_START - i * step_a + (i == N and 0 or gap * 0.5)
                 if ca0 > ca1 + 0.05 then
                     local cell_span = ca0 - ca1
-                    -- Track slices for smooth curvature even at low bullet counts
+                    -- Track AA halo + crisp core slices
                     for s = 1, sub do
-                        if trk_used < 36 then
+                        if trk_h_used < 40 then
+                            local sa0 = ca0 - (s - 1) * (cell_span / sub)
+                            local sa1 = ca0 - s * (cell_span / sub)
+                            emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, sa0, sa1, col_trk_aa)
+                            trk_h_used = trk_h_used + 1
+                        end
+                    end
+                    for s = 1, sub do
+                        if trk_used < 40 then
                             local sa0 = ca0 - (s - 1) * (cell_span / sub)
                             local sa1 = ca0 - s * (cell_span / sub)
                             emit_arc_quad(cv, cx, cy, r_in, r_out, sa0, sa1, col_trk)
                             trk_used = trk_used + 1
                         end
                     end
-                    -- Fill slices
+                    -- Fill AA halo + crisp core slices
                     local cell_fill = clamp(filled - (i - 1), 0, 1)
                     if cell_fill > 0.01 then
                         local f_end = ca0 - cell_span * cell_fill
                         local f_span = ca0 - f_end
                         local f_sub = math.max(1, math.ceil(sub * cell_fill))
                         for s = 1, f_sub do
-                            if fil_used < 36 then
+                            if fil_h_used < 40 then
+                                local sa0 = ca0 - (s - 1) * (f_span / f_sub)
+                                local sa1 = ca0 - s * (f_span / f_sub)
+                                emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, sa0, sa1, col_fil_aa)
+                                fil_h_used = fil_h_used + 1
+                            end
+                        end
+                        for s = 1, f_sub do
+                            if fil_used < 40 then
                                 local sa0 = ca0 - (s - 1) * (f_span / f_sub)
                                 local sa1 = ca0 - s * (f_span / f_sub)
                                 emit_arc_quad(cv, cx, cy, r_in, r_out, sa0, sa1, col_fil)
@@ -1285,11 +1313,15 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                 end
             end
         else
-            -- Continuous smooth arc: 'reload', 'heat', 'charge', 'explode'
-            local SEG = 32
+            -- Continuous smooth arc: 'reload', 'heat', 'charge', 'explode' (40 segs + 1px AA halo)
+            local SEG = 40
             local seg_a = SPAN / SEG
             local frac = clamp(ws.arc_frac or 0, 0, 1)
-            local col_trk = p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], (mode == 'reload') and 95 or 85)
+            local col_trk_aa, col_trk = aa_pair(COL.TRACK, (mode == 'reload') and 95 or 85)
+            for s = 1, SEG do
+                emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk_aa)
+                trk_h_used = trk_h_used + 1
+            end
             for s = 1, SEG do
                 emit_arc_quad(cv, cx, cy, r_in, r_out, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk)
                 trk_used = trk_used + 1
@@ -1312,12 +1344,16 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                 fill_rgb = COL.WARN
             end
             local pulse = (ws.alert == 'overheat') and (195 + math.floor(48 * math.sin(now * 15))) or 236
-            local col_fil = p_col(fill_rgb[1], fill_rgb[2], fill_rgb[3], clamp(pulse, 140, 245))
+            local col_fil_aa, col_fil = aa_pair(fill_rgb, clamp(pulse, 140, 245))
 
             if frac > 0.005 then
                 local f_total_deg = SPAN * frac
-                local f_segs = math.max(1, math.min(32, math.ceil(SEG * frac)))
+                local f_segs = math.max(1, math.min(SEG, math.ceil(SEG * frac)))
                 local f_step = f_total_deg / f_segs
+                for s = 1, f_segs do
+                    emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil_aa)
+                    fil_h_used = fil_h_used + 1
+                end
                 for s = 1, f_segs do
                     emit_arc_quad(cv, cx, cy, r_in, r_out, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil)
                     fil_used = fil_used + 1
@@ -1327,7 +1363,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
             -- Outer accent rail: Empty Reload outer amber rail OR overheat-explosion Warning Strip
             if mode == 'reload' then
                 if is_empty and ws.alert ~= 'ready' then
-                    local W_SEGS = 12
+                    local W_SEGS = 16
                     local wrn_r_in = r_out + 1.4 * sc
                     local wrn_r_out = r_out + 3.1 * sc
                     for s = 1, W_SEGS do
@@ -1342,7 +1378,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
             else
                 local wf = ws.warn_start
                 if not paused and ws.danger_zone and wf and wf < 0.99 then
-                    local W_SEGS = 12
+                    local W_SEGS = 16
                     local w_a0 = A_START - wf * SPAN
                     local w_span = w_a0 - A_END
                     local active_danger = (frac >= wf)
@@ -1397,12 +1433,12 @@ local function draw_center_arc(cv, scr, ws, sc, now)
     if marks then
         local progress = paused and ws.stage_saved_frac or ws.arc_frac
         if paused then
-            local step = progress * SPAN / 12
-            for index = 1, 12 do
+            local step = progress * SPAN / 16
+            for index = 1, 16 do
                 emit_arc_quad(cv, cx, cy, r_out + 1.4 * sc, r_out + 2.8 * sc,
                     A_START - (index - 1) * step, A_START - index * step, rgba(COL.RELOAD_TAC, 195))
             end
-            wrn_used = 12
+            wrn_used = 16
         end
         for _, mark in ipairs(marks) do
             local angle = A_START - mark * SPAN
@@ -1413,9 +1449,11 @@ local function draw_center_arc(cv, scr, ws, sc, now)
         end
     end
     cooling_strip(cv, ws, cx, cy, r_out, sc, now)
-    for _ = trk_used + 1, 36 do emit_blank_quad(cv) end
-    for _ = fil_used + 1, 36 do emit_blank_quad(cv) end
-    for _ = wrn_used + 1, 12 do emit_blank_quad(cv) end
+    for _ = trk_h_used + 1, 40 do emit_blank_quad(cv) end
+    for _ = trk_used + 1, 40 do emit_blank_quad(cv) end
+    for _ = fil_h_used + 1, 40 do emit_blank_quad(cv) end
+    for _ = fil_used + 1, 40 do emit_blank_quad(cv) end
+    for _ = wrn_used + 1, 16 do emit_blank_quad(cv) end
     for _ = tick_used + 1, 8 do emit_blank_quad(cv) end
 end
 

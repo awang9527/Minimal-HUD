@@ -54,7 +54,7 @@ frames(65)
 local function tick(count)
     for index = 1, count or 1 do
         frames(1)
-        assert(layers[22].count == 280, 'triangle count '..tostring(layers[22].count))
+        assert(layers[22].count == 480, 'triangle count '..tostring(layers[22].count))
     end
 end
 local serial = 600
@@ -143,7 +143,7 @@ for _, fraction in ipairs({0,.15,.35,.55,.75,.92,.99}) do
 end
 eruptor.reload.active = false
 tick(); near(last.stage_rem_sec,4.4667 * .38 / 1.25)
-assert(last.stage_active == 'paused' and layers[22].rail == 24)
+assert(last.stage_active == 'paused' and layers[22].rail == 32)
 local paused_label = stages.format_label(last)
 local coords = layers[70].labels[paused_label]
 assert(coords[1] == 1920 and coords[2] == 1146 and coords[3] == 10)
@@ -350,7 +350,7 @@ player.loadout.support = quasar
 player.weapon = ball
 tick(301); assert(last.bg_heat_locked and last.bg_heat_flash == 0)
 quasar.heat.frac, quasar.heat.locked = 0, false
-tick(); assert(last.bg_heat_flash > .99 and layers[22].visible == 48)
+tick(); assert(last.bg_heat_flash > .99 and layers[22].visible == 56)
 tick(20); assert(not last.bg_heat_show and remote == 0)
 
 -- Dual & Triple Laser Weapons: extra cooling strip, distinct slot colors, stable canonical lane order
@@ -423,4 +423,4 @@ assert(last.bg_heat_count == 1 and last.bg_heat_show and last.bg_heat_slot == 'p
 assert(layers[22].colors['196,232,248'], 'expected classic thrust color in single-laser mode')
 
 shutdown()
-return 'reload profiles, resume, dual/triple thermal cycles, presets, 140 quads and local-only PASS'
+return 'reload profiles, resume, dual/triple thermal cycles, presets, 240 AA quads and local-only PASS'
