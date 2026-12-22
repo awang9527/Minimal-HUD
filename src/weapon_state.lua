@@ -373,10 +373,13 @@ local FUEL_TIDS = {
     ['15f1a9f0']=true, ['f8508b98']=true, ['66f5d393']=true, ['2ddd091d']=true,
 }
 local HEAT_SLOTS = {'primary', 'secondary', 'support'}
+local HEAT_SLOT_RANK = { primary = 1, secondary = 2, support = 3 }
 local LASER_TYPES = {
     ['366d3622'] = 'LAS-99', ['17783758'] = 'LAS-44', ['d100e0c8'] = 'LAS-98',
-    ['42a6b5ba'] = 'LAS-5',  ['feae4480'] = 'LAS-7',  ['d496b132'] = 'LAS-16',
-    ['960653cb'] = 'LAS-17',
+    ['9d474323'] = 'LAS-98', ['fb8c4465'] = 'LAS-98',
+    ['42a6b5ba'] = 'LAS-5',  ['3622f8dc'] = 'LAS-12', ['7dce85e3'] = 'LAS-13',
+    ['d496b132'] = 'LAS-16', ['960653cb'] = 'LAS-17', ['e3d29b1f'] = 'LAS-22',
+    ['feae4480'] = 'LAS-7',  ['0fab788f'] = 'LAS-7',  ['4e87d68d'] = 'LAS-58',
 }
 
 -- Weapon network type ID -> minimalist magazine icon slug (v1.3)
@@ -763,6 +766,7 @@ function M.new()
     }
     local ST = {
         paused_stage = {}, slot_entities = {}, weapon_ids = {}, heat_kind = {}, bg_heat = {},
+        bg_cands = { {}, {}, {} },
         epoch = nil,
         quasar_cd = nil,
         epoch_charge = nil,
@@ -1771,7 +1775,7 @@ function M.new()
     local function update_slot(slot, weapon, held, now)
         local item = ST.bg_heat[slot]
         local entity = weapon and weapon.entity or ST.slot_entities[slot]
-        if not entity then return end
+        if not entity then return false, nil end
         local previous = ST.slot_entities[slot]
         if previous and entity ~= previous then
             ST.heat_kind[previous], ST.weapon_ids[previous], ST.paused_stage[previous] = nil, nil, nil
@@ -1782,13 +1786,14 @@ function M.new()
         local tid = (weapon and weapon.tid) or ST.weapon_ids[entity]
         if weapon and heat_kind(weapon, tid) ~= 'heat' then
             ST.bg_heat[slot] = nil
-            return
+            return false, nil
         end
+        local is_heat_slot = (weapon and ST.heat_kind[entity] == 'heat') or (item ~= nil)
         local heat = weapon and type(weapon.heat) == 'table' and weapon.heat or nil
         local raw = heat and heat_frac(heat)
         local quasar = tid == '366d3622' or (ST.quasar_cd and ST.quasar_cd.entity == entity) or false
         if not item then
-            if not raw and not (quasar and heat and heat.locked) then return end
+            if not raw and not (quasar and heat and heat.locked) then return is_heat_slot, nil end
             item = {entity=entity, heat_kind='heat', peak_frac=0, last_frac=raw or 1,
                 time=now, rate=0.11, locked=false, flash_until=0}
             ST.bg_heat[slot] = item
@@ -1833,30 +1838,67 @@ function M.new()
         end
         item.time, item.held, item.last_frac, item.locked = now, held, frac, locked
         item.raw = raw or item.raw
-        if held or (frac <= 0.015 and not locked and now >= item.flash_until) then return end
-        local flash = clamp((item.flash_until - now) / 0.65, 0, 1)
-        local out = ST.out
-        if not out.bg_heat_show or flash > out.bg_heat_flash or (flash == out.bg_heat_flash and
-            ((locked and not out.bg_heat_locked) or (locked == out.bg_heat_locked and frac > out.bg_heat_frac))) then
-            out.bg_heat_show, out.bg_heat_slot, out.bg_heat_frac = true, slot, frac
-            out.bg_heat_locked, out.bg_heat_flash = locked, flash
-        end
+        if held or (frac <= 0.015 and not locked and now >= item.flash_until) then return true, nil end
+        return true, slot, frac, locked, clamp((item.flash_until - now) / 0.65, 0, 1)
+    end
+
+    local function bg_more_urgent(a, b)
+        if a.flash ~= b.flash then return a.flash > b.flash end
+        if a.locked ~= b.locked then return a.locked end
+        if a.frac ~= b.frac then return a.frac > b.frac end
+        return (HEAT_SLOT_RANK[a.slot] or 9) < (HEAT_SLOT_RANK[b.slot] or 9)
     end
 
     local function background(me, held, now, silo)
         local loadout = type(me.loadout) == 'table' and me.loadout
+        local cands = ST.bg_cands
+        local n_cands, heat_cnt = 0, 0
         for _, slot in ipairs(HEAT_SLOTS) do
             local current = not silo and held and held.slot == slot
             local weapon = current and held or (loadout and loadout[slot])
             if silo and type(weapon) == 'table' and weapon.entity == held.entity then weapon = nil end
-            update_slot(slot, type(weapon) == 'table' and weapon or nil, current, now)
+            local has_heat, aslot, afrac, alocked, aflash = update_slot(slot, type(weapon) == 'table' and weapon or nil, current, now)
+            if has_heat then heat_cnt = heat_cnt + 1 end
+            if aslot then
+                n_cands = n_cands + 1
+                local dst = cands[n_cands]
+                dst.slot, dst.frac, dst.locked, dst.flash = aslot, afrac, alocked, aflash
+            end
+        end
+        local out = ST.out
+        out.bg_heat_count = heat_cnt
+        if n_cands == 0 then return end
+        local first, second = cands[1], nil
+        if n_cands == 2 then
+            -- Already in canonical slot order (primary < secondary < support)
+            second = cands[2]
+        elseif n_cands == 3 then
+            -- Pick top 2 by urgency, then place in canonical slot order so lanes never swap mid-cooling
+            local a, b, c = cands[1], cands[2], cands[3]
+            if bg_more_urgent(b, a) then a, b = b, a end
+            if bg_more_urgent(c, b) then b = c end
+            if bg_more_urgent(b, a) then a, b = b, a end
+            if (HEAT_SLOT_RANK[a.slot] or 9) <= (HEAT_SLOT_RANK[b.slot] or 9) then
+                first, second = a, b
+            else
+                first, second = b, a
+            end
+        end
+        out.bg_heat_show, out.bg_heat_slot, out.bg_heat_frac = true, first.slot, first.frac
+        out.bg_heat_locked, out.bg_heat_flash = first.locked, first.flash
+        if second and heat_cnt >= 2 then
+            out.bg_heat2_show, out.bg_heat2_slot, out.bg_heat2_frac = true, second.slot, second.frac
+            out.bg_heat2_locked, out.bg_heat2_flash = second.locked, second.flash
         end
     end
 
     local function clear_output()
         Stages.clear(ST.out)
+        ST.out.bg_heat_count = 0
         ST.out.bg_heat_show, ST.out.bg_heat_frac, ST.out.bg_heat_locked = false, 0, false
         ST.out.bg_heat_flash, ST.out.bg_heat_slot = 0, nil
+        ST.out.bg_heat2_show, ST.out.bg_heat2_frac, ST.out.bg_heat2_locked = false, 0, false
+        ST.out.bg_heat2_flash, ST.out.bg_heat2_slot = 0, nil
     end
 
     local function reset()

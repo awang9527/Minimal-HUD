@@ -14,11 +14,14 @@ local base = Gui.canvas
 Gui.canvas = function(spec)
     local panel = base(spec)
     if spec.layer == 22 then
-        function panel:begin() self.count, self.visible, self.rail = 0, 0, 0 end
+        function panel:begin() self.count, self.visible, self.rail, self.colors = 0, 0, 0, {} end
         function panel:triangle(left, top, second, bottom, third, right, color)
             if color[4] == 195 and color[1] == 214 then self.rail = self.rail + 1 end
             self.count = self.count + 1
-            if left ~= 0 then self.visible = self.visible + 1 end
+            if left ~= 0 then
+                self.visible = self.visible + 1
+                self.colors[string.format('%d,%d,%d', color[1], color[2], color[3])] = true
+            end
         end
     elseif spec.layer == 70 then
         function panel:begin() self.labels = {} end
@@ -51,7 +54,7 @@ frames(65)
 local function tick(count)
     for index = 1, count or 1 do
         frames(1)
-        assert(layers[22].count == 232, 'triangle count '..tostring(layers[22].count))
+        assert(layers[22].count == 280, 'triangle count '..tostring(layers[22].count))
     end
 end
 local serial = 600
@@ -349,5 +352,75 @@ tick(301); assert(last.bg_heat_locked and last.bg_heat_flash == 0)
 quasar.heat.frac, quasar.heat.locked = 0, false
 tick(); assert(last.bg_heat_flash > .99 and layers[22].visible == 48)
 tick(20); assert(not last.bg_heat_show and remote == 0)
+
+-- Dual & Triple Laser Weapons: extra cooling strip, distinct slot colors, stable canonical lane order
+local pri_las = {entity=901, tid='3622f8dc', slot='primary', rounds=0, capacity=1, mags=3, ammo_type='heat',
+    heat={frac=0.40, locked=false}, reload={active=false, phase=0, elapsed=0, speed=1}}
+local sec_las = {entity=902, tid='4e87d68d', slot='secondary', rounds=0, capacity=1, mags=4, ammo_type='heat',
+    heat={frac=0.75, locked=false}, reload={active=false, phase=0, elapsed=0, speed=1}}
+local sup_las = {entity=903, tid='d100e0c8', slot='support', rounds=0, capacity=1, mags=2, ammo_type='heat',
+    heat={frac=0.85, locked=false}, reload={active=false, phase=0, elapsed=0, speed=1}}
+local bal_sup = {entity=904, tid='8583e435', slot='support', rounds=30, capacity=30, mags=4, ammo_type='magazine',
+    reload={active=false, phase=0, elapsed=0, speed=1}}
+
+-- 2-laser loadout (LAS-12 Sai + LAS-58 Talon with spare sinks): holding primary -> secondary on inner strip in Emerald
+player.loadout = {primary=pri_las, secondary=sec_las, support=bal_sup}
+player.weapon = pri_las
+tick()
+assert(last.bg_heat_count == 2 and last.bg_heat_show and last.bg_heat_slot == 'secondary' and not last.bg_heat2_show)
+assert(layers[22].colors['122,236,174'], 'expected secondary emerald color')
+
+-- Holding grenade/ball with 2 hot lasers -> both strips active in canonical slot order (primary inner Cyan, secondary outer Emerald)
+player.weapon = ball
+tick()
+assert(last.bg_heat_count == 2 and last.bg_heat_show and last.bg_heat_slot == 'primary')
+assert(last.bg_heat2_show and last.bg_heat2_slot == 'secondary')
+assert(layers[22].colors['126,218,252'] and layers[22].colors['122,236,174'], 'expected cyan + emerald dual colors')
+
+-- Crossing heat levels must NOT swap inner/outer lanes
+pri_las.heat.frac, sec_las.heat.frac = 0.85, 0.35
+tick()
+assert(last.bg_heat_slot == 'primary' and last.bg_heat2_slot == 'secondary', 'lanes must stay in canonical slot order')
+
+-- bg_heat=false hides BOTH cooling strips cleanly
+set('bg_heat', false); tick(); assert(layers[22].visible == 0); set('bg_heat', true)
+
+-- 3-laser loadout (Primary + Secondary + Support): holding Primary shows Secondary (Emerald) + Support (Violet)
+player.loadout = {primary=pri_las, secondary=sec_las, support=sup_las}
+player.weapon = pri_las
+pri_las.heat.frac, sec_las.heat.frac, sup_las.heat.frac = 0.30, 0.55, 0.85
+tick()
+assert(last.bg_heat_count == 3 and last.bg_heat_slot == 'secondary' and last.bg_heat2_slot == 'support')
+assert(layers[22].colors['122,236,174'] and layers[22].colors['196,146,252'], 'expected emerald + violet')
+
+-- Holding Support shows Primary (Cyan) + Secondary (Emerald)
+player.weapon = sup_las
+tick()
+assert(last.bg_heat_slot == 'primary' and last.bg_heat2_slot == 'secondary')
+assert(layers[22].colors['126,218,252'] and layers[22].colors['122,236,174'], 'expected cyan + emerald')
+
+-- Holding ball with all 3 stowed: top 2 by urgency (secondary 0.55 + locked support 0.90), canonical order + red danger pulse
+player.weapon = ball
+sup_las.heat.frac, sup_las.heat.locked = 0.90, true
+tick()
+assert(last.bg_heat_slot == 'secondary' and last.bg_heat2_slot == 'support' and last.bg_heat2_locked)
+assert(layers[22].colors['236,78,72'] and layers[22].colors['196,146,252'], 'expected danger fill + violet slot track')
+
+-- Support finishes cooling -> outer strip flashes white while inner strip keeps cooling
+sup_las.heat.frac, sup_las.heat.locked = 0.0, false
+tick()
+assert(last.bg_heat_slot == 'secondary' and last.bg_heat2_slot == 'support' and last.bg_heat2_flash > 0.99)
+assert(layers[22].colors['250,252,255'], 'expected white ready flash on lane 2')
+
+-- Swapping back to single laser weapon drops back to 1-bar classic mode
+local bal_sec = {entity=905, tid='3b60cae4', slot='secondary', rounds=6, capacity=6, mags=4, ammo_type='rounds',
+    reload={active=false, phase=0, elapsed=0, speed=1}}
+player.loadout = {primary=pri_las, secondary=bal_sec, support=bal_sup}
+player.weapon = bal_sec
+pri_las.heat.frac = 0.50
+tick()
+assert(last.bg_heat_count == 1 and last.bg_heat_show and last.bg_heat_slot == 'primary' and not last.bg_heat2_show)
+assert(layers[22].colors['196,232,248'], 'expected classic thrust color in single-laser mode')
+
 shutdown()
-return 'reload profiles, resume, thermal cycles, presets, 116 quads and local-only PASS'
+return 'reload profiles, resume, dual/triple thermal cycles, presets, 140 quads and local-only PASS'

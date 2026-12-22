@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.5'
+local VERSION = 'minimal_hud v2.9.6'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -237,6 +237,9 @@ local COL = {
     RELOAD_EMPTY = { 242, 184, 78 },
     SAFE_MINT    = { 206, 236, 228 },
     THRUST       = { 196, 232, 248 },
+    HEAT_PRI     = { 126, 218, 252 }, -- Slot 1 Primary laser cooling (Glacier Cyan)
+    HEAT_SEC     = { 122, 236, 174 }, -- Slot 2 Secondary laser cooling (Tactical Emerald)
+    HEAT_SUP     = { 196, 146, 252 }, -- Slot 3 Support laser cooling (Tactical Violet)
     FLASH        = { 250, 252, 255 },
 }
 
@@ -1163,17 +1166,38 @@ local function emit_blank_quad(cv)
     cv:triangle(0, 0, 0, 0, 0, 0, COL.INVIS)
 end
 
-local function cooling_strip(cv, ws, cx, cy, radius, sc)
-    if CFG.bg_heat == false or not ws.bg_heat_show then
+local function heat_slot_rgb(slot)
+    if slot == 'secondary' then return COL.HEAT_SEC end
+    if slot == 'support' then return COL.HEAT_SUP end
+    return COL.HEAT_PRI
+end
+
+local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi, cx, cy, inner, outer, now)
+    if not show then
         for _ = 1, 24 do emit_blank_quad(cv) end
         return
     end
-    local flash = ws.bg_heat_flash or 0
-    local frac = flash > 0 and 1 or ws.bg_heat_frac
-    local rgb = flash > 0 and COL.FLASH or ws.bg_heat_locked and COL.DANGER or frac >= 0.65 and COL.WARN or COL.THRUST
-    local track = rgba(COL.SHADOW, flash > 0 and 105 * flash or 105)
-    local fill = rgba(rgb, flash > 0 and 255 * flash or 235)
-    local inner, outer = radius + 5.2 * sc, radius + 7.4 * sc
+    local fl = flash or 0
+    local frac = fl > 0 and 1 or clamp(raw_frac or 0, 0, 1)
+    local srgb = heat_slot_rgb(slot)
+    local rgb, fill_a, track_rgb, track_a
+    if fl > 0 then
+        rgb, fill_a = COL.FLASH, 255 * fl
+        track_rgb, track_a = COL.SHADOW, 105 * fl
+    elseif locked then
+        rgb = COL.DANGER
+        fill_a = clamp(190 + math.floor(55 * math.sin((now or 0) * 14)), 135, 245)
+        track_rgb = multi and srgb or COL.SHADOW
+        track_a = multi and 115 or 105
+    elseif multi then
+        rgb, fill_a = srgb, 238
+        track_rgb, track_a = COL.SHADOW, 112
+    else
+        rgb, fill_a = frac >= 0.65 and COL.WARN or COL.THRUST, 235
+        track_rgb, track_a = COL.SHADOW, 105
+    end
+    local track = rgba(track_rgb, track_a)
+    local fill = rgba(rgb, fill_a)
     for index = 1, 12 do
         local start = 109 - (index - 1) * 38 / 12
         local finish = 109 - index * 38 / 12
@@ -1182,6 +1206,18 @@ local function cooling_strip(cv, ws, cx, cy, radius, sc)
         if edge < start then emit_arc_quad(cv, cx, cy, inner, outer, start, edge, fill)
         else emit_blank_quad(cv) end
     end
+end
+
+local function cooling_strip(cv, ws, cx, cy, radius, sc, now)
+    if CFG.bg_heat == false then
+        for _ = 1, 48 do emit_blank_quad(cv) end
+        return
+    end
+    local multi = (ws.bg_heat_count or 0) >= 2
+    emit_cooling_lane(cv, ws.bg_heat_show == true, ws.bg_heat_slot, ws.bg_heat_frac,
+        ws.bg_heat_locked == true, ws.bg_heat_flash, multi, cx, cy, radius + 5.2 * sc, radius + 7.4 * sc, now)
+    emit_cooling_lane(cv, multi and ws.bg_heat2_show == true, ws.bg_heat2_slot, ws.bg_heat2_frac,
+        ws.bg_heat2_locked == true, ws.bg_heat2_flash, multi, cx, cy, radius + 8.8 * sc, radius + 11.0 * sc, now)
 end
 
 local function draw_center_arc(cv, scr, ws, sc, now)
@@ -1376,7 +1412,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
             tick_used = tick_used + 1
         end
     end
-    cooling_strip(cv, ws, cx, cy, r_out, sc)
+    cooling_strip(cv, ws, cx, cy, r_out, sc, now)
     for _ = trk_used + 1, 36 do emit_blank_quad(cv) end
     for _ = fil_used + 1, 36 do emit_blank_quad(cv) end
     for _ = wrn_used + 1, 12 do emit_blank_quad(cv) end
