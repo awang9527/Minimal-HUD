@@ -50,6 +50,9 @@ local BELT_GROUP = 4
 local DRAW_WINDOW = 0.35
 local MODE_GRACE = 0.65
 local BIND_GRACE = 0.45
+local SINGLE_LAUNCHER = {
+    ['8a3c6fee'] = true, ['b2bfd847'] = true, ['83d1036e'] = true, ['a88284b9'] = true,
+}
 
 local WM_OPTIONS = {
     ['7bfb2e06'] = { 4, 'APHET', 'FLAK' },
@@ -758,7 +761,7 @@ end
 
 function M.new()
     local WM = {
-        verified = {}, has_held = {}, zero_seen = {}, rpm_adj = {}, rpm_seen = {},
+        verified = {}, schema_retry = {}, has_held = {}, zero_seen = {}, rpm_adj = {}, rpm_seen = {},
         objects = {}, ids = {}, refresh = 0,
         bound = nil, session = nil, epoch = nil,
         next_read = 0, last_id = nil, last_slot = nil, last_result = nil, out = nil,
@@ -825,6 +828,7 @@ function M.new()
         WM.present = {}
         WM.direct_done, WM.log_at, WM.logged = nil, nil, {}
         WM.verified = {}
+        WM.schema_retry = {}
         WM.has_held = {}
         WM.ids = {}
         WM.list_session, WM.list_peer, WM.list_ready = nil, nil, false
@@ -857,8 +861,13 @@ function M.new()
         return nil
     end
 
-    local function wm_valid(t)
+    local function wm_valid(t, now)
         if WM.verified[t.name] then return true end
+        local support = WM_SLOTS[t.id] == 3 and t.id ~= C4_ID and t.id ~= SILO_ID
+        if support then
+            if now < (WM.schema_retry[t.name] or 0) then return false end
+            WM.schema_retry[t.name] = now + 0.25
+        end
         local info = wm_call(WM.N.object_info, t.name)
         if type(info) ~= 'table' or type(info.fields) ~= 'table' then
             return false
@@ -878,11 +887,15 @@ function M.new()
            or (wm_has(t, 'floor') and not fields.floor)
            or (t.id == C4_ID and not fields.options)
            or (t.id == SILO_ID and not fields.guide)
+           or (support and WM_OPTIONS[t.id] and not fields.options)
+           or (SUPPORT_RPM[t.id] and not fields.rpm)
+           or (t.id == RAILGUN_ID and not fields.fire_mode)
            or (wm_has(t, 'fire_mode') and not fields.fire_mode and not (WM_OPTIONS[t.id] and fields.options)
                and not (SUPPORT_RPM[t.id] and fields.rpm)) then
             return false
         end
         WM.has_held[t.name] = (found['3132608f'] == true)
+        WM.schema_retry[t.name] = nil
         WM.verified[t.name] = fields
         return true
     end
@@ -980,6 +993,9 @@ function M.new()
         local chamber = wm_field(session, id, entry, 'chamber')
         if weapon.chambered ~= false and (chamber == false or chamber == 0) then
             if weapon.chambered == nil and rounds == weapon.rounds then return true end
+            if SINGLE_LAUNCHER[entry.id] and weapon.capacity == 1 and rounds == 1 and weapon.rounds == 1 then
+                return true
+            end
             rounds = rounds + 1
         end
         return rounds == weapon.rounds
@@ -1064,6 +1080,7 @@ function M.new()
             return nil
         end
         local bound = WM.bound
+        local watching = false
         local ids = owned_ids(session, local_peer, now)
         if not ids then WM.reason = 'local-list'; return nil, nil, bound and bound.peer == peer end
         if bound and bound.peer == peer and WM.present[bound.id] then
@@ -1074,13 +1091,21 @@ function M.new()
                 if typed == nil then return nil, nil, true end
                 if typed then
                     local eligible = wm_local_weapon(session, bound.id, bound.t, peer, slot, equipped)
-                    if eligible and (bound.t.id ~= SILO_ID or silo_shape(weapon)) then return bound.id, bound.t end
-                    WM.reason = 'owner-or-carry'
-                    return nil, nil, eligible == nil
+                    if not eligible or (bound.t.id == SILO_ID and not silo_shape(weapon)) then
+                        WM.reason = 'owner-or-carry'
+                        return nil, nil, eligible == nil
+                    end
+                    if not bound.selector or bound.list == ids then return bound.id, bound.t end
+                    bound.list = ids
+                    local expired = now - (bound.mode_ok_at or bound.started) > MODE_GRACE
+                    if not expired and wm_read_held(session, bound.id, bound.t) ~= false then
+                        return bound.id, bound.t
+                    end
+                    watching = true
                 end
             end
         end
-        WM.bound = nil
+        if not watching then WM.bound = nil end
         if WM.retry_at and now >= WM.retry_at then
             for id, record in pairs(WM.objects) do if not record.t then WM.objects[id] = nil end end
             WM.retry_at = nil
@@ -1094,6 +1119,8 @@ function M.new()
         WM.budget, WM.tests, WM.pending = 128, 512, false
         WM.direct_pending = type(WM.G.game_object_type) == 'function' and not WM.direct_done
         local found, matches, typed, valid, owned = nil, 0, 0, 0, 0
+        local held, held_count = nil, 0
+        local normal_support = slot == 3 and not belt
         local sole_remote
         for _, id in ipairs(ids) do
             local record = WM.objects[id]
@@ -1107,7 +1134,7 @@ function M.new()
                 and (entry.id ~= SILO_ID or silo_shape(weapon))
                 and (belt or not WM_SLOTS[entry.id] or WM_SLOTS[entry.id] == slot) then
                 typed = typed + 1
-                if wm_valid(entry) then
+                if wm_valid(entry, now) then
                     valid = valid + 1
                     if wm_local_weapon(session, id, entry, peer, slot, equipped) then
                         owned = owned + 1
@@ -1116,12 +1143,23 @@ function M.new()
                         if (detonator and belt) or (entry.id ~= SILO_ID and ammo_matches(session, id, entry, weapon, belt, equipped)) then
                             matches = matches + 1
                             found = { id = id, t = entry, peer = peer, entity = entity }
+                            if remote_type then normal_support = false end
+                            if normal_support and wm_read_held(session, id, entry) == true then
+                                held, held_count = found, held_count + 1
+                            end
                         end
                     end
                 end
             end
         end
         if WM.direct_pending and WM.budget > 0 then WM.direct_done = true end
+        if normal_support and held_count == 1 then
+            found, matches = held, 1
+        end
+        if watching and (WM.pending or not normal_support or held_count ~= 1 or found.id == bound.id) then
+            if not WM.pending then WM.retry_at = WM.retry_at or now + 5 end
+            return bound.id, bound.t
+        end
         if WM.pending then WM.reason = 'classifying'; return nil end
         if matches == 0 and owned == 1 and sole_remote then
             found, matches = sole_remote, 1
@@ -1133,11 +1171,16 @@ function M.new()
         if matches ~= 1 then
             WM.reason = matches > 1 and 'ambiguous' or typed == 0 and 'type' or valid == 0 and 'schema'
                 or owned == 0 and 'owner-or-carry' or 'ammo'
-            if typed == 0 then
+            if typed == 0 or (slot == 3 and not belt) then
                 local retry_draw = belt_remote and WM.draw_reads == 1 and #ids <= 128
                 WM.retry_at = WM.retry_at or (retry_draw and now or now + 5)
             end
             return nil
+        end
+        if normal_support and found.t.id ~= C4_ID and found.t.id ~= SILO_ID then
+            found.selector = WM_OPTIONS[found.t.id] and 'options' or SUPPORT_RPM[found.t.id] and 'rpm'
+                or found.t.id == RAILGUN_ID and 'fire_mode'
+            found.started, found.list = now, ids
         end
         WM.bound = found
         if belt and (found.t.id == C4_ID or found.t.id == SILO_ID) then
@@ -1326,6 +1369,13 @@ function M.new()
         end
         WM.bound.checked = now
         WM.last_result = wm_decode(s, WM.bound, now)
+        local selector = WM.bound.selector
+        if selector and ((selector == 'options' and WM.last_result.ammo)
+            or (selector == 'rpm' and WM.last_result.rpm_text)
+            or (selector == 'fire_mode' and WM.last_result.mode)) then
+            local sample = WM.bound[selector]
+            WM.bound.mode_ok_at = sample and sample.at or now
+        end
         if drawing and t.id ~= SILO_ID and not WM.last_result.ammo and not WM.last_result.rpm_text
             and (WM_OPTIONS[t.id] or not WM.last_result.mode) then
             WM.next_read = retry

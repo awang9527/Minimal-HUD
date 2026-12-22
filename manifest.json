@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v2.9.7 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v2.9.8 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 38,
-  "Description": "简约战术 HUD v2.9.7 · 为中心弧条增加亚像素双缘柔化抗锯齿（AA）并加密弧段细分（40段主弧+16段警告轨+14段双冷却轨），彻底消除无 MSAA 三角形弧边锯齿与折线感。 | Minimal Tactical HUD v2.9.7 · Adds sub-pixel feathered AA fringes and higher tessellation to the center arc for smooth anti-aliased curves.",
+  "Version": 39,
+  "Description": "简约战术 HUD v2.9.8 · 修复 3 号位支援武器（RL-77 空爆、GR-8、AC-8、W.A.S.P.、机枪）换枪或拾取后发射模式丢失的问题。 | Minimal Tactical HUD v2.9.8 · Stabilizes Slot 3 firing modes after swaps and pickups for RL-77 Airburst, GR-8, AC-8, W.A.S.P. and MGs.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.7 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v2.9.8 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

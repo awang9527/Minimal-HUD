@@ -105,6 +105,56 @@ for _, row in ipairs({{'b2bfd847','mode_heat','破甲','mode_he','高爆'},
     launcher.ozvglfc = 84
     expect(row[1],row[4],row[5])
 end
+local function pair(first_held, second_held)
+    local first = draw('8a3c6fee',1,1,1,true)
+    local second = draw('8a3c6fee',1,1,1,true)
+    objects[serial-1] = first
+    first.jkcsuw, first.ozvglfc = first_held, 80
+    second.jkcsuw, second.ozvglfc = second_held, 84
+    return first, second
+end
+for _, held in ipairs({false,true}) do
+    pair(held,held)
+    expect('ambiguous launchers',nil,'—',nil,16)
+    assert(reader.get_wm().reason == 'ambiguous')
+end
+local first, second = pair(false,true)
+second.g5g7b9d = 'bb'
+expect('foreign held candidate rejected','mode_flak','高射炮弹',nil,16)
+second.g5g7b9d, second.dvpupm = 'aa', 42
+expect('dropped held candidate rejected','mode_flak','高射炮弹',nil,16)
+first, second = pair(true,false)
+expect('held lower ID','mode_flak','高射炮弹',nil,1)
+first.jkcsuw, second.jkcsuw = false, true
+expect('held replacement with old selector intact','mode_cluster','集束弹',nil,16)
+second.jkcsuw, second.ozvglfc, first.jkcsuw = false, nil, true
+expect('lost selector and held flag','mode_flak','高射炮弹',nil,22)
+first.jkcsuw, first.ozvglfc, second.ozvglfc, second.jkcsuw = nil, nil, 84, true
+expect('selector watchdog without held data','mode_cluster','集束弹',nil,30)
+local launcher = draw('8a3c6fee',1,1,1,true)
+local full_schema = schemas[launcher.name]
+local partial = {fields={}}
+for _, field in ipairs(full_schema.fields) do
+    if field.id ~= '31f86165' then table.insert(partial.fields,field) end
+end
+schemas[launcher.name] = partial
+mission.epoch = mission.epoch + 1
+expect('partial RL-77 schema',nil,'—',nil,65)
+assert(reader.get_wm().reason == 'schema')
+schemas[launcher.name] = full_schema
+expect('restored RL-77 schema','mode_flak','高射炮弹',nil,15)
+local dropped = draw('b2bfd847',1,1,1,true)
+dropped.dvpupm = 42
+objects[serial+1] = {name='un6y1d'}
+expect('dropped launcher and placeholder',nil,'—',nil,16)
+assert(reader.get_wm().reason == 'owner-or-carry')
+objects[serial+1] = launcher
+expect('placeholder becomes RL-77','mode_flak','高射炮弹',nil,120)
+for _, chamber in ipairs({false,0,1}) do
+    launcher = draw('8a3c6fee',1,1,1,true)
+    launcher.q6nx6da, player.weapon.chambered = chamber, true
+    expect('single-shot chamber '..tostring(chamber),'mode_flak','高射炮弹',nil,1)
+end
 local commando = draw('3d538455',2,4,4)
 commando.vnbwh6a = true
 expect('laser','mode_laser','激光制导',nil,1)
@@ -120,4 +170,4 @@ legacy.v7xdy8 = 450
 expect('legacy heavy MG','mode_rof_low','450 RPM',nil,1)
 assert(remote == 0 and #errors == 0)
 mission.in_mission=false;frames(1);shutdown()
-return checks..' support mode checks: RPM + AC-8 ammo + launches + switch PASS'
+return checks..' support mode checks: RPM + AC-8 ammo + launcher binding and recovery + switch PASS'
