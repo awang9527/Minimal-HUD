@@ -24,19 +24,9 @@
 
 ## 核心界面与模块设置
 
-### 模块总览开关
 <p align="center">
   <img src="docs/images/hud_modules.png" alt="模块独立开关总览" width="760">
 </p>
-
-### 细项设置示例
-| 主界面设置 | 顶部导航方位栏 |
-| :---: | :---: |
-| <img src="docs/images/settings_main.png" alt="主界面设置" width="420"> | <img src="docs/images/settings_compass.png" alt="导航方位设置" width="420"> |
-
-| 弹道与爆炸范围 | 敌方血条与分级过滤 |
-| :---: | :---: |
-| <img src="docs/images/settings_blast.png" alt="弹道爆炸设置" width="420"> | <img src="docs/images/settings_target.png" alt="敌方血条设置" width="420"> |
 
 ---
 
