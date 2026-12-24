@@ -460,12 +460,7 @@ local COL = {
     SHADOW  = { 8, 10, 14 },
 }
 
-local SQUAD_COLS = {
-    { 244, 156, 86 },  -- P1 Orange/Gold
-    { 112, 204, 255 }, -- P2 Sky Cyan
-    { 226, 146, 244 }, -- P3 Soft Violet
-    { 148, 236, 168 }, -- P4 Squad Mint
-}
+local SQUAD_COLS = require('mods/minimal_hud/squad_hud').colors
 
 local DIRS_EN = { 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW' }
 local DIRS_ZH = { '北', '东北', '东', '东南', '南', '西南', '西', '西北' }

@@ -48,6 +48,8 @@ assert(presets.apply(4, {set=function() return not presets.apply(2, {}, prefix, 
 assert(local_values.pickup_on)
 for _, choice in ipairs({3,4,2}) do
     set('preset', choice)
+    assert(selected[prefix..'fade_on'] == (choice == 4) and selected[prefix..'ads_dim_on'] == (choice == 4))
+    assert(selected[prefix..'squad_on'] == (choice ~= 2) and selected[prefix..'fade_hold_sg'] == false)
     assert(selected[prefix..'pickup_on'] == (choice == 4) and selected[prefix..'cmp_on'] == (choice ~= 2))
 end
 frames(65)

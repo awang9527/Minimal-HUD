@@ -1,8 +1,8 @@
 {
-  "Name": "简约战术HUD v2.9.8 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v3.0.0 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 39,
-  "Description": "简约战术 HUD v2.9.8 · 修复 3 号位支援武器（RL-77 空爆、GR-8、AC-8、W.A.S.P.、机枪）换枪或拾取后发射模式丢失的问题。 | Minimal Tactical HUD v2.9.8 · Stabilizes Slot 3 firing modes after swaps and pickups for RL-77 Airburst, GR-8, AC-8, W.A.S.P. and MGs.",
+  "Version": 40,
+  "Description": "简约战术 HUD v3.0.0 · 沉浸式脱战自动淡隐、开镜右侧面板淡化、极简队友状态条（生命值、弹药与针剂提醒）。 | Minimal Tactical HUD v3.0.0 · Dynamic Immersive Fade, ADS Right-Cluster Dim and Minimal Squad Status Strip with health, ammo and stim alerts.",
   "Options": [
     {
       "Name": "简约战术HUD v2.9.8 (Minimal Tactical HUD)",

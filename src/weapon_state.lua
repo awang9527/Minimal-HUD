@@ -1972,6 +1972,7 @@ function M.new()
     local function evaluate(m, me, now, _dt, scene_ok, bp_dep, world, has_c4_sg, has_supply_sg, session_ready)
         local o = ST.out
         o.rpm_text = nil
+        o.idle_ready = false
         clear_output()
         if not (m and m.in_mission and type(me) == 'table' and me.life ~= 'dead') then
             if ST.epoch ~= nil or ST.rld.active or next(ST.slot_entities) then reset(); ST.epoch = nil end
@@ -2413,6 +2414,14 @@ function M.new()
         o.mode_icon1 = icon1
         o.mode_icon2 = icon2
         o.mode_unsafe = (dec ~= nil and dec.mode == 'UNSAFE')
+        if is_heat_bar or (is_fuel and not rounds) then
+            o.idle_ready = hf ~= nil and hf <= 0.02 and not heat_locked and not overheat
+                and not (h and (h.charging == true or h.charging == 1))
+        elseif is_belt_bp and eff_pack_max and eff_pack_max > 0 and eff_pack_cnt then
+            o.idle_ready = eff_pack_cnt >= eff_pack_max
+        else
+            o.idle_ready = rounds ~= nil and cap ~= nil and cap > 0 and rounds >= cap
+        end
         return o
     end
 

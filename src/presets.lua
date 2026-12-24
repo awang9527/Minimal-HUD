@@ -19,6 +19,7 @@ local function values(preset)
         veh_fuel_on=balanced, veh_seats_on=balanced, veh_ammo_on=balanced,
         tether_on=balanced, tgt_on=balanced, fld_on=balanced, bl_on=full, cmp_on=balanced,
         bl_net_stats=false,
+        fade_on=full, fade_hold_sg=false, ads_dim_on=full, squad_on=balanced,
     }
     if balanced then
         options.tgt_t1, options.tgt_direct = full, not full

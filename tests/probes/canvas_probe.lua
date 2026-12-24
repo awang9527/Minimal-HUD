@@ -34,6 +34,7 @@ end
 frames(2)
 local hit=panel.rects==10 and labels['1960/2400']~=nil
 local report=string.format('MDL3 cap=16 requested=%d rejected=[%s] Q=%s hit=%s',requested,table.concat(rejected,','),tostring(marked),tostring(hit))
-assert(original or (#rejected==0 and marked and hit and layers[93] and layers[25] and layers[63]),report)
+assert(original or (requested==16 and #rejected==0 and marked and hit and layers[93] and layers[25] and layers[63]),report)
+assert(original or layers[26].rects == 48, 'bars_sh count '..layers[26].rects)
 shutdown()
 return report

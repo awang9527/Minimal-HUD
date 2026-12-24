@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v2.9.8'
+local VERSION = 'minimal_hud v3.0.0'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -19,6 +19,8 @@ local CFG = {
     enabled = true,
     scale = 1.0,
     hide_in_menu = true,
+    fade_on = false, fade_idle = 25, fade_hold_sg = false,
+    ads_dim_on = false, ads_dim = 45, squad_on = false,
 
     -- Center curved arc
     arc_show = true,
@@ -163,6 +165,8 @@ local LAYER = {
 local CANVAS_NAMES = { 'arc_sh', 'target', 'ret_sh', 'bars_sh', 'veh_sh', 'cmp_sh', 'ret_ui', 'hud_icons', 'cmp_ui', 'hud_nums', 'bp_time', 'veh_ui', 'sg_icons', 'sg_time', 'supply', 'field_3d' }
 
 local ST = {
+    fade = require('mods/minimal_hud/hud_fade').new(),
+    squad = require('mods/minimal_hud/squad_hud').new(),
     gui = nil,
     canvases = {},
     dedup = {},
@@ -260,7 +264,9 @@ local function safe_call(fn, ...)
     return nil
 end
 
-local function p_col(r, g, b, a)
+local opacity = 1
+
+local function pooled(r, g, b, a)
     local n = ST.col_n + 1
     ST.col_n = n
     local c = ST.col_pool[n]
@@ -273,8 +279,18 @@ local function p_col(r, g, b, a)
     return c
 end
 
+local function p_col(r, g, b, a)
+    return pooled(r, g, b, opacity == 1 and a or math.floor(a * opacity + 0.5))
+end
+
 local function rgba(rgb, a)
     return p_col(rgb[1], rgb[2], rgb[3], a)
+end
+
+local function draw_pass(alpha, draw, ...)
+    opacity = alpha
+    pcall(draw, ...)
+    opacity = 1
 end
 
 -- ---------------------------------------------------------------- Canvas Lifecycle
@@ -901,6 +917,23 @@ local function register_options(now)
         '打开暂停菜单、ESC 或 MDL3 面板时自动隐藏 HUD。', 'Automatically hides HUD when menus or cursor are active.',
         function(v) CFG.hide_in_menu = v end)
 
+    toggle('fade_on', P_MAIN, '沉浸式脱战自动淡隐', 'Immersive Idle Fade', false,
+        '脱战 2.5 秒后淡隐，进入战斗立即恢复。', 'Fade after 2.5 seconds at rest. Combat restores visibility immediately.',
+        function(v) CFG.fade_on = v end)
+    slider('fade_idle', P_MAIN, '脱战保留不透明度 (%)', 'Idle HUD Opacity (%)', 0, 70, 5, 25,
+        '设为 0 可完全隐藏核心 HUD。', 'Set to zero to hide the core HUD completely at rest.',
+        function(n) CFG.fade_idle = n end)
+    toggle('fade_hold_sg', P_MAIN, '战备冷却期间保持显示', 'Stay Visible During Stratagem Cooldowns', false,
+        '任一显示的战备冷却时暂停自动淡隐。', 'Suspend idle fade while a displayed stratagem cools down.',
+        function(v) CFG.fade_hold_sg = v end)
+    toggle('ads_dim_on', P_MAIN, '开镜时淡化右侧面板', 'Dim Right Cluster While Aiming', false,
+        '保持中心弧清晰，受伤或换弹时恢复右侧面板。', 'Keep the arc clear. Damage and reloads restore the right panel.',
+        function(v) CFG.ads_dim_on = v end)
+    slider('ads_dim', P_MAIN, '开镜右侧面板不透明度 (%)', 'ADS Right Cluster Opacity (%)', 15, 100, 5, 45,
+        '独立于脱战淡隐。', 'Independent of idle fade.', function(n) CFG.ads_dim = n end)
+    toggle('squad_on', P_MAIN, '极简队友状态条', 'Minimal Squad Status Strip', false,
+        '队友生命值、弹药不足（黄点）和针剂耗尽（红点）。', 'Teammate health, low ammo (amber) and empty stims (red).',
+        function(v) CFG.squad_on = v end)
     toggle('arc_show', P_MAIN, '中心弧形弹药/热量条', 'Center Curved Ammo/Heat Arc', true,
         '在准星下方显示分段弹药/装弹进度/能量过热与爆炸警示弧。', 'Show center curved segmented ammo, reload, heat & danger arc.',
         function(v) CFG.arc_show = v end)
@@ -1168,11 +1201,11 @@ end
 
 -- Split target alpha into (soft 1px AA halo, exact-composited core) so curved triangle edges stay smooth without MSAA
 local function aa_pair(rgb, a)
-    local ca = clamp(math.floor(a + 0.5), 0, 255)
+    local ca = clamp(math.floor(a * opacity + 0.5), 0, 255)
     local ha = math.floor(ca * 0.34 + 0.5)
     local denom = 1 - ha / 255
     local ma = (denom > 0.05) and clamp(math.floor((ca - ha) / denom + 0.5), 0, 255) or ca
-    return p_col(rgb[1], rgb[2], rgb[3], ha), p_col(rgb[1], rgb[2], rgb[3], ma)
+    return pooled(rgb[1], rgb[2], rgb[3], ha), pooled(rgb[1], rgb[2], rgb[3], ma)
 end
 
 local function heat_slot_rgb(slot)
@@ -1460,13 +1493,12 @@ end
 -- ---------------------------------------------------------------- Right Cluster Layout & Rendering
 local function compute_cluster_geom(scr, sc)
     local w = 166 * sc
-    local h = 128 * sc
+    local h = (CFG.squad_on and 172 or 128) * sc
     local x = clamp(scr.w * 0.5 + CFG.hud_dx * sc, 16, math.max(16, scr.w - w - 76 * sc))
     local y = clamp(scr.h * 0.5 + CFG.hud_dy * sc, 16, math.max(16, scr.h - h - 16))
     return math.floor(x + 0.5), math.floor(y + 0.5), w
 end
 
--- Always emits 20 rects on bars_sh (4 HP + 4 Stamina + 12 Backpack -> zero rebuilds)
 local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
     if not cv then return end
     local hp_tgt = clamp(hp_frac or 1, 0, 1)
@@ -1731,6 +1763,7 @@ local function draw_sg_icons(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_activ
     end
     for i = sg_n + 1, #kb do kb[i] = nil end
     local key = string.format('%d:%d:%.2f|%s|%s', hx, hy, sc, bp_active and '1' or '0', table.concat(kb, ','))
+    key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.sg_icons == key then return end
     ST.dedup.sg_icons = key
 
@@ -1778,6 +1811,7 @@ local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active
         return
     end
     local key = string.format('%d:%d:%d:%.2f|%s|%s', hx, hy, sg_n, sc, bp_active and '1' or '0', table.concat(kb, ','))
+    key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.sg_time == key then return end
     ST.dedup.sg_time = key
 
@@ -1792,7 +1826,7 @@ local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active
         local sx = hx + (i - 1) * step
         if s.cooling and s.timer_str ~= '' then
             local cx = sx + sz * 0.5
-            cv:text(s.timer_str, cx + 1, ty + 1, { size = tsz, align = 'center', color = COL.SHADOW })
+            cv:text(s.timer_str, cx + 1, ty + 1, { size = tsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
             cv:text(s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.WHITE, 232) })
         end
         if s.show_uses and s.uses ~= nil then
@@ -1800,7 +1834,7 @@ local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active
             local u_rgb = (s.uses <= 0) and COL.DANGER or ((s.uses == 1) and COL.WARN or COL.WHITE)
             local u_a = (s.uses <= 0) and 238 or ((s.uses == 1) and 244 or 242)
             local ux = sx + sz + 1.5 * sc
-            cv:text(u_txt, ux + 1, uy + 1, { size = u_sz, align = 'right', color = COL.SHADOW })
+            cv:text(u_txt, ux + 1, uy + 1, { size = u_sz, align = 'right', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
             cv:text(u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(u_rgb, u_a) })
         end
     end
@@ -1914,6 +1948,7 @@ local function draw_bp_time(cv, hx, hy, cluster_w, bp_mob, sc)
     end
 
     local key = string.format('%d:%d:%.2f|%s|%s', hx, hy, sc, txt, tone)
+    key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.bp_time == key then return end
     ST.dedup.bp_time = key
 
@@ -1925,7 +1960,7 @@ local function draw_bp_time(cv, hx, hy, cluster_w, bp_mob, sc)
     local ty = hy + 40.5 * sc
     local tsz = 11 * sc
     cv:begin()
-    cv:text(txt, tx + 1, ty + 1, { size = tsz, color = COL.SHADOW })
+    cv:text(txt, tx + 1, ty + 1, { size = tsz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
     cv:text(txt, tx, ty, { size = tsz, color = rgba(fg, 232) })
     cv:finish()
 end
@@ -1968,6 +2003,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         ws.mode_unsafe and 'U' or 'S',
         bp_active and '1' or '0',
         c_key)
+    key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.hud_icons == key then return end
 
     cv:begin()
@@ -2006,7 +2042,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
             local top = hy + 5.5 * sc
             local room = m1_x - left - 4 * sc
             local size = (CFG.lang == 2 and 12 or 14) * sc
-            cv:text(name, left + 1, top + 1, {size = size, max_width = room, color = COL.SHADOW})
+            cv:text(name, left + 1, top + 1, {size = size, max_width = room, color = rgba(COL.SHADOW, COL.SHADOW[4])})
             cv:text(name, left, top, {size = size, max_width = room, color = m1_col})
         elseif label or ws.rpm_text then
             local right = m1_x - (ws.mode_icon2 and secondary_size + 7 * sc or 3 * sc)
@@ -2051,7 +2087,7 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
     local show_c = (cons and cons.valid) == true
-    if not show_wpn and not show_ball and not show_c then
+    if not show_wpn and not show_ball and not show_c and not ST.squad.out.visible then
         if ST.dedup.hud_nums ~= '' then cv:clear(); ST.dedup.hud_nums = '' end
         return
     end
@@ -2069,22 +2105,27 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
     key = key .. '|' .. label
     if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
+    key = key .. '|A' .. ST.fade.out.right_q .. '|S' .. ST.squad.out.text_key
+    if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q end
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
+    ST.squad.draw_text(cv, rgba)
     if label ~= '' then
+        opacity = ST.fade.out.arc_q / 100
         local center = scr.w * 0.5
         local top = scr.h * 0.5 + ((ws.bg_heat_show and CFG.bg_heat ~= false and 20 or 14) + CFG.arc_dy + CFG.arc_radius) * sc
-        cv:text(label, center + 1, top + 1, {size=10 * sc, align='center', color=COL.SHADOW})
+        cv:text(label, center + 1, top + 1, {size=10 * sc, align='center', color=rgba(COL.SHADOW, COL.SHADOW[4])})
         cv:text(label, center, top, {size=10 * sc, align='center', color=rgba(COL.WHITE, 215)})
+        opacity = ST.fade.out.right_q / 100
     end
     if show_ball then
         if held_sg.name and held_sg.name ~= '' then
             local b_sz = (#held_sg.name > 18) and (13 * sc) or (15 * sc)
             local b_y = hy + 5.5 * sc
             local max_w = cluster_w - 24 * sc
-            cv:text(held_sg.name, hx + 1, b_y + 1, { size = b_sz, max_width = max_w, color = COL.SHADOW })
+            cv:text(held_sg.name, hx + 1, b_y + 1, { size = b_sz, max_width = max_w, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
             cv:text(held_sg.name, hx, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.WHITE, 242) })
         end
     elseif show_wpn then
@@ -2095,14 +2136,14 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         local digits = #(ws.rounds_str or '')
 
         -- Remaining rounds (or heat %)
-        cv:text(ws.rounds_str, hx + 1, hy + 1, { size = 23 * sc, color = COL.SHADOW })
+        cv:text(ws.rounds_str, hx + 1, hy + 1, { size = 23 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
         cv:text(ws.rounds_str, hx, hy, { size = 23 * sc, color = rgba(r_rgb, 240) })
 
         -- Remaining magazines right of tilted mag icon
         if ws.show_mags and ws.mags_str ~= '' then
             local mx = hx + (digits * 13.5 + 22) * sc
             local my = hy + 6.5 * sc
-            cv:text(ws.mags_str, mx + 1, my + 1, { size = 14 * sc, color = COL.SHADOW })
+            cv:text(ws.mags_str, mx + 1, my + 1, { size = 14 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
             cv:text(ws.mags_str, mx, my, { size = 14 * sc, color = rgba(m_rgb, 226) })
         end
     end
@@ -2118,9 +2159,9 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         local n_sz = 13.5 * sc
         local s_rgb = (cons.stims <= 0) and COL.DANGER or COL.WHITE
         local g_rgb = (cons.grens <= 0) and COL.DANGER or COL.WHITE
-        cv:text(s_str, s_num_x + 1, n_y + 1, { size = n_sz, color = COL.SHADOW })
+        cv:text(s_str, s_num_x + 1, n_y + 1, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
         cv:text(s_str, s_num_x, n_y, { size = n_sz, color = rgba(s_rgb, 236) })
-        cv:text(g_str, g_num_x + 1, n_y + 1, { size = n_sz, color = COL.SHADOW })
+        cv:text(g_str, g_num_x + 1, n_y + 1, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
         cv:text(g_str, g_num_x, n_y, { size = n_sz, color = rgba(g_rgb, 236) })
     end
     cv:finish()
@@ -2137,6 +2178,8 @@ end
 
 local function reset_mission_state()
     clear_all()
+    ST.fade.reset()
+    ST.squad.reset()
     sync_bp_rate(rawget(_G, 'HD2Data'), nil)
     ST.stam.reset()
     ST.strat.reset()
@@ -2546,30 +2589,36 @@ local function frame(dt)
 
     -- 3. Held stratagem ball detector (sg_items already updated above)
     local held_sg = ST.strat.step_held(me, now, CFG.lang)
+    ST.fade.step(now, dt, me, aim, ws, stam_st, bp_mob, held_sg, sg_items, sg_n, CFG)
+    local fade = ST.fade.out
 
     -- 4. Draw low-layer constant-count shape canvases (0 rebuilds)
     if ST.canvases.arc_sh then
         ST.canvases.arc_sh:begin()
-        pcall(draw_center_arc, ST.canvases.arc_sh, scr, ws, sc, now)
+        draw_pass(fade.arc, draw_center_arc, ST.canvases.arc_sh, scr, ws, sc, now)
         ST.canvases.arc_sh:finish()
     end
 
     local hx, hy, cluster_w = compute_cluster_geom(scr, sc)
+    ST.squad.update(D, now, CFG)
+    ST.squad.layout(scr, hx, hy, sc, aim, CFG)
     local hp_frac = read_hp_frac(me, ST.hp_disp)
     local bp_on = bp_mob.active
 
     if ST.canvases.bars_sh then
         ST.canvases.bars_sh:begin()
-        pcall(draw_bars, ST.canvases.bars_sh, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
+        draw_pass(fade.right, draw_bars, ST.canvases.bars_sh, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
+        draw_pass(fade.right, ST.squad.draw_shapes, ST.canvases.bars_sh, rgba)
         ST.canvases.bars_sh:finish()
     end
 
     -- 5. Draw high-layer deduped icon & text canvases
-    pcall(draw_sg_icons, ST.canvases.sg_icons, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
-    pcall(draw_hud_icons, ST.canvases.hud_icons, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc)
-    pcall(draw_hud_nums, ST.canvases.hud_nums, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
-    pcall(draw_sg_time, ST.canvases.sg_time, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
-    pcall(draw_bp_time, ST.canvases.bp_time, hx, hy, cluster_w, bp_mob, sc)
+    local ui_alpha = fade.right_q / 100
+    draw_pass(ui_alpha, draw_sg_icons, ST.canvases.sg_icons, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
+    draw_pass(ui_alpha, draw_hud_icons, ST.canvases.hud_icons, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc)
+    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
+    draw_pass(ui_alpha, draw_sg_time, ST.canvases.sg_time, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
+    draw_pass(ui_alpha, draw_bp_time, ST.canvases.bp_time, hx, hy, cluster_w, bp_mob, sc)
 
     -- 6. World-space 3D ammo / stim / grenade / resupply markers (top layer = zero cascade)
     if res_age >= 0.18 and ST.canvases.supply then
@@ -2805,10 +2854,7 @@ local function frame(dt)
                 end
             end
             if ST.cmp then
-                local players = nil
-                if type(D.players) == 'function' then
-                    players = safe_call(D.players, false)
-                end
+                local players = ST.squad.out.players
                 local co = ST.cmp_opts
                 co.cv_sh = ST.canvases.cmp_sh
                 co.cv_ui = ST.canvases.cmp_ui
@@ -2901,6 +2947,8 @@ end
 
 update = my_update
 shutdown = function(...)
+    ST.fade.reset()
+    ST.squad.reset()
     sync_bp_rate(rawget(_G, 'HD2Data'), nil)
     if ST.sup then pcall(ST.sup.reset) end
     if ST.field then pcall(ST.field.reset) end

@@ -28,7 +28,18 @@ end
 mission.in_mission = false
 require('mods/minimal_hud/main')
 frames(5)
-assert(total == 107 and writes == 0, 'option count '..total)
+assert(total == 113 and writes == 0, 'option count '..total)
+for _,key in ipairs({'fade_on','fade_hold_sg','ads_dim_on','squad_on'}) do
+    local spec = options[prefix..key]
+    assert(spec.mod_id == prefix..'main' and spec.type == 'toggle' and spec.default == false, key)
+    set(key, true); set(key, false)
+end
+for key,range in pairs({fade_idle={0,70,25}, ads_dim={15,100,45}}) do
+    local spec = options[prefix..key]
+    assert(spec.mod_id == prefix..'main' and spec.type == 'slider' and spec.step == 5, key)
+    assert(spec.min == range[1] and spec.max == range[2] and spec.default == range[3], key)
+    set(key, range[2])
+end
 local preset = options[prefix..'preset']
 assert(preset.default == 1 and preset.type == 'choice' and #preset.choices == 4 and preset.mod_id == prefix..'main')
 for _, name in ipairs(expected) do
@@ -48,7 +59,7 @@ set('ret_on', false); frames(2)
 assert(not layers[63].images.ui_ret_dot, 'native reticle switch off')
 MDL.panel.visible = true
 frames(6)
-assert(total == 107 and writes == 0 and obsolete == 0 and #errors == 0)
+assert(total == 113 and writes == 0 and obsolete == 0 and #errors == 0)
 for choice = 2, 4 do
     written, writes = {}, 0
     set('preset', choice)
@@ -60,6 +71,9 @@ for choice = 2, 4 do
     end
     expect('enabled arc_show stage_arc bg_heat show_resup_sg nade_auto ret_on', true)
     expect('bl_net_stats', false)
+    expect('fade_on ads_dim_on', choice == 4)
+    expect('fade_hold_sg', false)
+    expect('squad_on', choice ~= 2)
     expect('only_lo_sg', choice ~= 4)
     expect('ret_dmr pickup_on bl_on', choice == 4)
     expect('bp_boost mech_on mech_parts_on veh_on veh_fuel_on veh_seats_on veh_ammo_on tether_on tgt_on fld_on cmp_on', choice ~= 2)
@@ -79,4 +93,4 @@ for choice = 2, 4 do
     assert(writes == before)
 end
 shutdown()
-return '9 native pages / 107 settings; saved preset zero writes, all preset values and callback guards PASS'
+return '9 native pages / 113 settings; saved preset zero writes, all preset values and callback guards PASS'
