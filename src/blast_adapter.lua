@@ -4,6 +4,14 @@
 local Module = {}
 local Scope = require('mods/minimal_hud/net_scope')
 
+-- Precomputed 64-segment unit circle for 3D blast/landing rings (zero per-frame trig)
+local CIRCLE_N = 64
+local CIRCLE_COS, CIRCLE_SIN = {}, {}
+for i = 1, CIRCLE_N do
+    local a = (2 * math.pi / CIRCLE_N) * i
+    CIRCLE_COS[i], CIRCLE_SIN[i] = math.cos(a), math.sin(a)
+end
+
 local function finite(v)
     return type(v) == 'number' and v == v and math.abs(v) < 1e6
 end
@@ -157,9 +165,12 @@ function Module.new(E)
     local av_next, av_player, av_goid = 0, nil, nil
     local lu_stamp, lu_world, lu_avatar, lu_unit = nil, nil, nil, nil
     local lu_units = {}
+    local frame_live_world = nil
 
     local function live(w)
-        if w == nil or call(A.main_world) ~= w then return false end
+        if w == nil then return false end
+        if frame_live_world ~= nil and w == frame_live_world then return true end
+        if call(A.main_world) ~= w then return false end
         local worlds = call(A.worlds)
         if type(worlds) ~= 'table' then return false end
         for _, v in pairs(worlds) do
@@ -886,10 +897,8 @@ function Module.new(E)
         if not p or not finite(r) or r <= 0 then return end
         local cx, cy, cz = p[1], p[2], p[3] + 0.08
         local px, py = cx + r, cy
-        local step = 2 * math.pi / 64
-        for n = 1, 64 do
-            local a = step * n
-            local nx, ny = cx + r * math.cos(a), cy + r * math.sin(a)
+        for n = 1, CIRCLE_N do
+            local nx, ny = cx + r * CIRCLE_COS[n], cy + r * CIRCLE_SIN[n]
             enqueue(px, py, cz, nx, ny, cz, color)
             px, py = nx, ny
         end
@@ -1489,6 +1498,10 @@ function Module.new_towers()
             if p then return p end
         end
         return fallback
+    end
+
+    function R.set_live_world(w)
+        frame_live_world = w
     end
 
     function R.reset()
@@ -2112,7 +2125,8 @@ function Module.create_controller(E)
         return 'blocked'
     end
 
-    local function frame(t, mission, me, wpn_ctrl, opts, veh_ctrl)
+    local function frame(t, mission, me, wpn_ctrl, opts, veh_ctrl, live_world)
+        inst.set_live_world(live_world)
         local active = mission and mission.in_mission == true and opts and opts.on ~= false
         sync_subs(active == true)
         local wm = wpn_ctrl and type(wpn_ctrl.get_wm) == 'function' and wpn_ctrl.get_wm() or nil

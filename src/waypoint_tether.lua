@@ -61,6 +61,14 @@ local function point3(p)
     return nil
 end
 
+-- Precomputed 16-segment unit circle for ground pin ring (zero per-frame trig)
+local RING_N = 16
+local RING_COS, RING_SIN = {}, {}
+for i = 1, RING_N do
+    local a = (i / RING_N) * math.pi * 2
+    RING_COS[i], RING_SIN[i] = math.cos(a), math.sin(a)
+end
+
 -- Minimalist muted tactical palettes harmonized with Minimal Tactical HUD
 local PALETTES = {
     [1] = { p = { 196, 232, 248 }, s = { 214, 236, 248 }, w = { 246, 250, 255 } }, -- 极简冷白 / Minimal Ice White
@@ -97,7 +105,29 @@ function M.new(E)
     local phase_s1, phase_s2, phase_s3 = 0, 0, 0
 
     local cx_buf, cy_buf, cz_buf = {}, {}, {}
+    local qd_buf, qx_buf = {}, {}
+    local qd_n, qx_n = 0, 0
+    local ex_buf, ey_buf = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
     local frame_live_world = nil
+
+    local function push_line(is_xray, x0, y0, z0, x1, y1, z1, col)
+        local buf, n
+        if is_xray then
+            n = qx_n + 1
+            qx_n = n
+            buf = qx_buf
+        else
+            n = qd_n + 1
+            qd_n = n
+            buf = qd_buf
+        end
+        local s = buf[n]
+        if not s then
+            buf[n] = { x0, y0, z0, x1, y1, z1, col }
+        else
+            s[1], s[2], s[3], s[4], s[5], s[6], s[7] = x0, y0, z0, x1, y1, z1, col
+        end
+    end
 
     local function live(w)
         if w == nil then return false end
@@ -259,7 +289,7 @@ function M.new(E)
         return sx / sl, sy / sl, sz / sl, d
     end
 
-    local function add_star(q, px, py, pz, camx, camy, camz, radius_px, col_w, col_p)
+    local function add_star(is_xray, px, py, pz, camx, camy, camz, radius_px, col_w, col_p)
         local vx, vy, vz = px - camx, py - camy, pz - camz
         local d = math.sqrt(vx * vx + vy * vy + vz * vz)
         if d < 0.2 then return end
@@ -274,21 +304,21 @@ function M.new(E)
         if ul > 1e-4 then ux, uy, uz = ux / ul, uy / ul, uz / ul else ux, uy, uz = 0, 0, 1 end
 
         local r1 = r * 1.15
-        q[#q + 1] = { px - rx * r1, py - ry * r1, pz, px + rx * r1, py + ry * r1, pz, col_w }
-        q[#q + 1] = { px - ux * r1, py - uy * r1, pz - uz * r1, px + ux * r1, py + uy * r1, pz + uz * r1, col_w }
+        push_line(is_xray, px - rx * r1, py - ry * r1, pz, px + rx * r1, py + ry * r1, pz, col_w)
+        push_line(is_xray, px - ux * r1, py - uy * r1, pz - uz * r1, px + ux * r1, py + uy * r1, pz + uz * r1, col_w)
         local r2 = r * 0.85
         local p1x, p1y, p1z = px + rx * r2, py + ry * r2, pz
         local p2x, p2y, p2z = px + ux * r2, py + uy * r2, pz + uz * r2
         local p3x, p3y, p3z = px - rx * r2, py - ry * r2, pz
         local p4x, p4y, p4z = px - ux * r2, py - uy * r2, pz - uz * r2
-        q[#q + 1] = { p1x, p1y, p1z, p2x, p2y, p2z, col_p }
-        q[#q + 1] = { p2x, p2y, p2z, p3x, p3y, p3z, col_p }
-        q[#q + 1] = { p3x, p3y, p3z, p4x, p4y, p4z, col_p }
-        q[#q + 1] = { p4x, p4y, p4z, p1x, p1y, p1z, col_p }
+        push_line(is_xray, p1x, p1y, p1z, p2x, p2y, p2z, col_p)
+        push_line(is_xray, p2x, p2y, p2z, p3x, p3y, p3z, col_p)
+        push_line(is_xray, p3x, p3y, p3z, p4x, p4y, p4z, col_p)
+        push_line(is_xray, p4x, p4y, p4z, p1x, p1y, p1z, col_p)
     end
 
     -- Minimalist floating 3D diamond beacon + vertical needle + subtle ground ring
-    local function add_pin_beacon(q_d, q_x, bx, by, gz, camx, camy, camz, now, pal, master_a, xray_mode)
+    local function add_pin_beacon(bx, by, gz, camx, camy, camz, now, pal, master_a, xray_mode)
         local vx, vy, vz = bx - camx, by - camy, (gz + 3.0) - camz
         local d_cam = math.sqrt(vx * vx + vy * vy + vz * vz)
         local bob = math.sin(now * 3.1) * 0.22
@@ -296,61 +326,64 @@ function M.new(E)
         local r = clamp(d_cam * 0.0095, 0.28, 3.0)
         local rh = r * 1.45
         local ang = now * 1.25
+        local ca, sa = math.cos(ang) * r, math.sin(ang) * r
+        ex_buf[1], ey_buf[1] = bx + ca, by + sa
+        ex_buf[2], ey_buf[2] = bx - sa, by + ca
+        ex_buf[3], ey_buf[3] = bx - ca, by - sa
+        ex_buf[4], ey_buf[4] = bx + sa, by - ca
 
-        local ex, ey = {}, {}
-        for k = 1, 4 do
-            local a = ang + (k - 1) * (math.pi * 0.5)
-            ex[k] = bx + math.cos(a) * r
-            ey[k] = by + math.sin(a) * r
-        end
-
-        local function push_diamond(q, a_mul)
+        local function push_diamond(is_xray, a_mul)
             local cw = rgba(pal.w, 240 * master_a * a_mul)
             local cp = rgba(pal.p, 210 * master_a * a_mul)
             local cs = rgba(pal.s, 175 * master_a * a_mul)
-            q[#q + 1] = { bx, by, gz + 0.10, bx, by, top_z - rh, cp }
+            push_line(is_xray, bx, by, gz + 0.10, bx, by, top_z - rh, cp)
             for k = 1, 4 do
                 local nk = (k % 4) + 1
-                q[#q + 1] = { bx, by, top_z + rh, ex[k], ey[k], top_z, cw }
-                q[#q + 1] = { bx, by, top_z - rh, ex[k], ey[k], top_z, cp }
-                q[#q + 1] = { ex[k], ey[k], top_z, ex[nk], ey[nk], top_z, cs }
+                push_line(is_xray, bx, by, top_z + rh, ex_buf[k], ey_buf[k], top_z, cw)
+                push_line(is_xray, bx, by, top_z - rh, ex_buf[k], ey_buf[k], top_z, cp)
+                push_line(is_xray, ex_buf[k], ey_buf[k], top_z, ex_buf[nk], ey_buf[nk], top_z, cs)
             end
         end
 
         -- xray_mode: 1 = Terrain Occluded (default), 2 = Smart X-Ray, 3 = Always X-Ray
         if xray_mode == 3 then
-            push_diamond(q_x, 0.95)
+            push_diamond(true, 0.95)
         elseif xray_mode == 1 then
-            push_diamond(q_d, 1.0)
+            push_diamond(false, 1.0)
         else
-            push_diamond(q_d, 1.0)
-            push_diamond(q_x, 0.62)
+            push_diamond(false, 1.0)
+            push_diamond(true, 0.62)
         end
 
         local gr = clamp(d_cam * 0.012, 1.1, 2.8)
-        local q_ring = (xray_mode == 3) and q_x or q_d
+        local ring_xray = (xray_mode == 3)
         local cr = rgba(pal.p, 155 * master_a)
         local prev_x, prev_y = bx + gr, by
-        for i = 1, 16 do
-            local a = (i / 16) * math.pi * 2
-            local nx, ny = bx + math.cos(a) * gr, by + math.sin(a) * gr
-            q_ring[#q_ring + 1] = { prev_x, prev_y, gz + 0.14, nx, ny, gz + 0.14, cr }
+        for i = 1, RING_N do
+            local nx, ny = bx + RING_COS[i] * gr, by + RING_SIN[i] * gr
+            push_line(ring_xray, prev_x, prev_y, gz + 0.14, nx, ny, gz + 0.14, cr)
             prev_x, prev_y = nx, ny
         end
     end
 
-    local function dispatch_queue(is_xray, q)
-        if #q == 0 then
+    local function dispatch_queue(is_xray)
+        local buf = is_xray and qx_buf or qd_buf
+        local n = is_xray and qx_n or qd_n
+        if n == 0 then
             if is_xray then dirty_x = flush_blank(line_x, dirty_x)
             else dirty_d = flush_blank(line_d, dirty_d) end
             return
         end
         local obj = ensure_line(is_xray)
-        if not obj then return end
+        if not obj then
+            for i = 1, n do buf[i][7] = nil end
+            return
+        end
         L.reset(obj)
-        for i = 1, #q do
-            local s = q[i]
+        for i = 1, n do
+            local s = buf[i]
             L.add_line(obj, s[7], vec(s[1], s[2], s[3]), vec(s[4], s[5], s[6]))
+            s[7] = nil
         end
         L.dispatch(world, obj)
         if is_xray then dirty_x = true else dirty_d = true end
@@ -497,22 +530,22 @@ function M.new(E)
             cx_buf[i], cy_buf[i], cz_buf[i] = lx, ly, lz
         end
 
-        local q_d, q_x = {}, {}
+        qd_n, qx_n = 0, 0
         local function push_seg(x0, y0, z0, x1, y1, z1, u, col_core, col_halo, halo_px, ghost_col)
-            local primary_q = (xray_mode == 3 and u >= 0.04) and q_x or q_d
+            local primary_xray = (xray_mode == 3 and u >= 0.04)
             if col_core then
-                primary_q[#primary_q + 1] = { x0, y0, z0, x1, y1, z1, col_core }
+                push_line(primary_xray, x0, y0, z0, x1, y1, z1, col_core)
             end
             if col_halo and halo_px and halo_px > 0 then
                 local mx_s, my_s, mz_s = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
                 local sx, sy, sz, d_cam = view_perp(mx_s, my_s, mz_s, x1 - x0, y1 - y0, z1 - z0, camx, camy, camz)
                 local off = d_cam * halo_px
                 local ox, oy, oz = sx * off, sy * off, sz * off
-                primary_q[#primary_q + 1] = { x0 + ox, y0 + oy, z0 + oz, x1 + ox, y1 + oy, z1 + oz, col_halo }
-                primary_q[#primary_q + 1] = { x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, col_halo }
+                push_line(primary_xray, x0 + ox, y0 + oy, z0 + oz, x1 + ox, y1 + oy, z1 + oz, col_halo)
+                push_line(primary_xray, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, col_halo)
             end
             if xray_mode == 2 and ghost_col and u >= 0.05 then
-                q_x[#q_x + 1] = { x0, y0, z0, x1, y1, z1, ghost_col }
+                push_line(true, x0, y0, z0, x1, y1, z1, ghost_col)
             end
         end
 
@@ -546,11 +579,11 @@ function M.new(E)
                 local sx = cx_buf[i0] + (cx_buf[i0 + 1] - cx_buf[i0]) * fr
                 local sy = cy_buf[i0] + (cy_buf[i0 + 1] - cy_buf[i0]) * fr
                 local sz = cz_buf[i0] + (cz_buf[i0 + 1] - cz_buf[i0]) * fr
-                local pq = (xray_mode == 3) and q_x or q_d
-                add_star(pq, sx, sy, sz, camx, camy, camz, 0.0042,
+                local px_ray = (xray_mode == 3)
+                add_star(px_ray, sx, sy, sz, camx, camy, camz, 0.0042,
                     rgba(pal.w, 255 * master_a), rgba(pal.p, 220 * master_a))
                 if xray_mode == 2 then
-                    add_star(q_x, sx, sy, sz, camx, camy, camz, 0.0036,
+                    add_star(true, sx, sy, sz, camx, camy, camz, 0.0036,
                         rgba(pal.w, 150 * master_a), rgba(pal.p, 120 * master_a))
                 end
             end
@@ -575,11 +608,11 @@ function M.new(E)
                     local sx = cx_buf[i0] + (cx_buf[i0 + 1] - cx_buf[i0]) * fr
                     local sy = cy_buf[i0] + (cy_buf[i0 + 1] - cy_buf[i0]) * fr
                     local sz = cz_buf[i0] + (cz_buf[i0 + 1] - cz_buf[i0]) * fr
-                    local pq = (xray_mode == 3) and q_x or q_d
-                    add_star(pq, sx, sy, sz, camx, camy, camz, 0.0036,
+                    local px_ray = (xray_mode == 3)
+                    add_star(px_ray, sx, sy, sz, camx, camy, camz, 0.0036,
                         rgba(pal.w, 245 * master_a), rgba(pal.p, 200 * master_a))
                     if xray_mode == 2 then
-                        add_star(q_x, sx, sy, sz, camx, camy, camz, 0.0032,
+                        add_star(true, sx, sy, sz, camx, camy, camz, 0.0032,
                             rgba(pal.w, 120 * master_a), rgba(pal.p, 95 * master_a))
                     end
                 end
@@ -606,28 +639,28 @@ function M.new(E)
                 local sx = cx_buf[i0] + (cx_buf[i0 + 1] - cx_buf[i0]) * fr
                 local sy = cy_buf[i0] + (cy_buf[i0 + 1] - cy_buf[i0]) * fr
                 local sz = cz_buf[i0] + (cz_buf[i0 + 1] - cz_buf[i0]) * fr
-                local pq = (xray_mode == 3) and q_x or q_d
-                add_star(pq, sx, sy, sz, camx, camy, camz, 0.0044,
+                local px_ray = (xray_mode == 3)
+                add_star(px_ray, sx, sy, sz, camx, camy, camz, 0.0044,
                     rgba(pal.w, 255 * master_a), rgba(pal.p, 215 * master_a))
                 if xray_mode == 2 then
-                    add_star(q_x, sx, sy, sz, camx, camy, camz, 0.0038,
+                    add_star(true, sx, sy, sz, camx, camy, camz, 0.0038,
                         rgba(pal.w, 160 * master_a), rgba(pal.p, 125 * master_a))
                 end
             end
         end
 
         if not first_person and deploy_u > 0.05 then
-            add_star(q_d, ax, ay, az, camx, camy, camz, 0.0024,
+            add_star(false, ax, ay, az, camx, camy, camz, 0.0024,
                 rgba(pal.w, 200 * master_a), rgba(pal.p, 165 * master_a))
         end
 
         if deploy_u >= 0.85 then
             local b_alpha = master_a * clamp((deploy_u - 0.85) / 0.15, 0, 1)
-            add_pin_beacon(q_d, q_x, bx, by, smooth_gz, camx, camy, camz, now, pal, b_alpha, xray_mode)
+            add_pin_beacon(bx, by, smooth_gz, camx, camy, camz, now, pal, b_alpha, xray_mode)
         end
 
-        dispatch_queue(false, q_d)
-        dispatch_queue(true, q_x)
+        dispatch_queue(false)
+        dispatch_queue(true)
         R.active = true
         R.status = 'ACTIVE'
     end

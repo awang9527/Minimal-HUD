@@ -142,7 +142,7 @@ for layer in pairs(watched) do
     before[layer] = layers[layer].draws
 end
 frames(25)
-assert(layers[22].count == 480 and layers[26].count == 54)
+assert(layers[22].count == 480 and layers[26].count == 33)
 for layer in pairs(watched) do
     assert(layers[layer].peak == 0, 'residual alpha '..layer)
     if layer > 26 then assert(layers[layer].draws-before[layer] <= 9, layer) end

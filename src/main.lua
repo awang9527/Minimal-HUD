@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.0.1'
+local VERSION = 'minimal_hud v3.0.2'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -20,8 +20,8 @@ local CFG = {
     scale = 1.0,
     hide_in_menu = true,
     fade_on = false, fade_idle = 25, fade_hold_sg = false,
-    ads_dim_on = false, ads_dim = 45, squad_on = false,
-    squad_map_key = 1, squad_dx = 0, squad_dy = 0,
+    ads_dim_on = false, ads_dim = 45,
+    hdr_mode = 1, hdr_cap = 88,
 
     -- Center curved arc
     arc_show = true,
@@ -167,7 +167,9 @@ local CANVAS_NAMES = { 'arc_sh', 'target', 'ret_sh', 'bars_sh', 'veh_sh', 'cmp_s
 
 local ST = {
     fade = require('mods/minimal_hud/hud_fade').new(),
-    squad = require('mods/minimal_hud/squad_hud').new(),
+    hdr = require('mods/minimal_hud/hdr_ink').new(),
+    hdr_sig = '0',
+    cmp_players = nil, cmp_players_at = -99, cmp_players_good = -99,
     gui = nil,
     canvases = {},
     dedup = {},
@@ -309,37 +311,58 @@ local function cv_fin(v)
     return type(v) == 'number' and v == v and v < 12000 and v > -12000
 end
 
+local function hdr_c(c)
+    if not ST.hdr.out.active or type(c) ~= 'table' then return c end
+    local r, g, b = ST.hdr.apply(c[1], c[2], c[3])
+    if r == c[1] and g == c[2] and b == c[3] then return c end
+    return pooled(r, g, b, c[4])
+end
+
 local function guard_cv(cv)
     if type(cv) ~= 'table' then return end
     local o_rect, o_tri, o_circle, o_text, o_image = cv.rect, cv.triangle, cv.circle, cv.text, cv.image
     if type(o_rect) == 'function' then
         cv.rect = function(self, x, y, w, h, c)
             if not (cv_fin(x) and cv_fin(y) and cv_fin(w) and cv_fin(h)) or w < 0 or h < 0 then return end
-            return o_rect(self, x, y, w, h, c)
+            return o_rect(self, x, y, w, h, hdr_c(c))
         end
     end
     if type(o_tri) == 'function' then
         cv.triangle = function(self, x1, y1, x2, y2, x3, y3, c)
             if not (cv_fin(x1) and cv_fin(y1) and cv_fin(x2) and cv_fin(y2) and cv_fin(x3) and cv_fin(y3)) then return end
-            return o_tri(self, x1, y1, x2, y2, x3, y3, c)
+            return o_tri(self, x1, y1, x2, y2, x3, y3, hdr_c(c))
         end
     end
     if type(o_circle) == 'function' then
         cv.circle = function(self, x, y, r, c, o)
             if not (cv_fin(x) and cv_fin(y) and cv_fin(r)) or r < 0 or r > 4000 then return end
-            return o_circle(self, x, y, r, c, o)
+            return o_circle(self, x, y, r, hdr_c(c), o)
         end
     end
     if type(o_text) == 'function' then
         cv.text = function(self, str, x, y, o)
             if type(str) ~= 'string' or #str > 600 or not (cv_fin(x) and cv_fin(y)) then return end
             if type(o) == 'table' and o.size ~= nil and not (cv_fin(o.size) and o.size >= 1 and o.size <= 400) then return end
+            if ST.hdr.out.active and type(o) == 'table' and type(o.color) == 'table' then
+                local oc = o.color
+                o.color = hdr_c(oc)
+                local res = o_text(self, str, x, y, o)
+                o.color = oc
+                return res
+            end
             return o_text(self, str, x, y, o)
         end
     end
     if type(o_image) == 'function' then
         cv.image = function(self, nm, x, y, w, h, o)
             if type(nm) ~= 'string' or not (cv_fin(x) and cv_fin(y) and cv_fin(w) and cv_fin(h)) or w <= 0 or h <= 0 then return end
+            if ST.hdr.out.active and type(o) == 'table' and type(o.color) == 'table' then
+                local oc = o.color
+                o.color = hdr_c(oc)
+                local res = o_image(self, nm, x, y, w, h, o)
+                o.color = oc
+                return res
+            end
             return o_image(self, nm, x, y, w, h, o)
         end
     end
@@ -382,7 +405,6 @@ end
 
 local function set_all_hidden(want_hide)
     if want_hide then
-        ST.squad.reset_map()
         if not ST.win_hidden then
             ST.win_hidden = true
             for i = 1, #CANVAS_NAMES do
@@ -933,21 +955,21 @@ local function register_options(now)
         function(v) CFG.ads_dim_on = v end)
     slider('ads_dim', P_MAIN, '开镜右侧面板不透明度 (%)', 'ADS Right Cluster Opacity (%)', 15, 100, 5, 45,
         '独立于脱战淡隐。', 'Independent of idle fade.', function(n) CFG.ads_dim = n end)
-    toggle('squad_on', P_MAIN, '左下角队友战术玻璃面板', 'Bottom-Left Tactical Glass Squad Panel', false,
-        '原版呼号、针剂与手雷余量，随地图滑动，不显示血条。', 'Native callsigns, stims and grenades. Follows the map without teammate health bars.',
-        function(v) CFG.squad_on = v end)
-    reg('squad_map_key', {
+    reg('hdr_mode', {
         type = 'choice', mod = P_MAIN.title, mod_id = P_MAIN.id,
-        label = T('队友面板地图联动', 'Squad Panel Map Follow'),
-        choices = { T('Tab 联动展开 (默认)', 'Follow Tab (default)'), T('M 键联动展开', 'Follow M'),
-            T('固定在展开外侧', 'Fixed Expanded Position') },
+        label = T('HDR 护眼亮度适配', 'HDR Eye-Care Brightness'),
+        choices = {
+            T('自动检测 HDR (推荐)', 'Auto-Detect HDR (Recommended)'),
+            T('始终开启护眼柔光', 'Always On (Soft Eye-Care)'),
+            T('关闭 (原色)', 'Off (Original RGB)'),
+        },
         default = 1,
-        description = T('跟随地图按键，支持点按与长按。', 'Follow map taps and holds.'),
-    }, function(value) CFG.squad_map_key = tonumber(value) or 1 end)
-    slider('squad_dx', P_MAIN, '队友面板水平偏移', 'Squad Panel X Offset', -120, 240, 2, 0,
-        '正值向右。', 'Positive moves right.', function(value) CFG.squad_dx = value end)
-    slider('squad_dy', P_MAIN, '队友面板垂直偏移', 'Squad Panel Y Offset', -160, 160, 2, 0,
-        '正值向下。', 'Positive moves down.', function(value) CFG.squad_dy = value end)
+        description = T('检测到开启 HDR 时自动柔化纯白高光，防止 OLED/HDR 屏过曝刺眼（零额外开销）。',
+            'Automatically limits peak UI white brightness on HDR displays to prevent glare (zero overhead).'),
+    }, function(v) CFG.hdr_mode = tonumber(v) or 1 end)
+    slider('hdr_cap', P_MAIN, 'HDR 护眼亮度上限 (%)', 'HDR Brightness Cap (%)', 68, 100, 4, 88,
+        '护眼柔光生效时的最大通道亮度百分比（默认 88% ≈ 224/255）。', 'Peak RGB channel cap when HDR eye-care is active (default 88%).',
+        function(v) CFG.hdr_cap = v end)
     toggle('arc_show', P_MAIN, '中心弧形弹药/热量条', 'Center Curved Ammo/Heat Arc', true,
         '在准星下方显示分段弹药/装弹进度/能量过热与爆炸警示弧。', 'Show center curved segmented ammo, reload, heat & danger arc.',
         function(v) CFG.arc_show = v end)
@@ -1997,7 +2019,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
     local show_c = (cons and cons.valid) == true
-    if not show_wpn and not show_ball and not show_c and not ST.squad.out.visible then
+    if not show_wpn and not show_ball and not show_c then
         if ST.dedup.hud_icons ~= '' then cv:clear(); ST.dedup.hud_icons = '' end
         return
     end
@@ -2018,7 +2040,6 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         bp_active and '1' or '0',
         c_key)
     key = key .. '|A' .. ST.fade.out.right_q
-    key = key .. '|S' .. ST.squad.out.icon_key .. '|M' .. (ST.squad.out.map_open and '1' or '0')
     if ST.dedup.hud_icons == key then return end
 
     cv:begin()
@@ -2092,9 +2113,6 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         cv:image('mods/minimal_hud/img/stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, { color = s_col })
         cv:image('mods/minimal_hud/img/' .. n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, { color = g_col })
     end
-    if ST.squad.out.map_open then opacity = 1 end
-    ST.squad.draw_icons(cv, rgba)
-    opacity = ST.fade.out.right_q / 100
     cv:finish()
     ST.dedup.hud_icons = key
 end
@@ -2105,7 +2123,7 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
     local show_c = (cons and cons.valid) == true
-    if not show_wpn and not show_ball and not show_c and not ST.squad.out.visible then
+    if not show_wpn and not show_ball and not show_c then
         if ST.dedup.hud_nums ~= '' then cv:clear(); ST.dedup.hud_nums = '' end
         return
     end
@@ -2123,16 +2141,12 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
     key = key .. '|' .. label
     if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
-    key = key .. '|A' .. ST.fade.out.right_q .. '|S' .. ST.squad.out.text_key
-    key = key .. '|M' .. (ST.squad.out.map_open and '1' or '0')
+    key = key .. '|A' .. ST.fade.out.right_q
     if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q end
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
-    if ST.squad.out.map_open then opacity = 1 end
-    ST.squad.draw_text(cv, rgba)
-    opacity = ST.fade.out.right_q / 100
     if label ~= '' then
         opacity = ST.fade.out.arc_q / 100
         local center = scr.w * 0.5
@@ -2200,7 +2214,9 @@ end
 local function reset_mission_state()
     clear_all()
     ST.fade.reset()
-    ST.squad.reset()
+    ST.hdr.reset()
+    ST.hdr_sig = '0'
+    ST.cmp_players, ST.cmp_players_at, ST.cmp_players_good = nil, -99, -99
     sync_bp_rate(rawget(_G, 'HD2Data'), nil)
     ST.stam.reset()
     ST.strat.reset()
@@ -2258,15 +2274,30 @@ local function read_hp_frac(me, hp_disp)
     return 1
 end
 
-local function squad_role()
-    if not CFG.squad_on then return end
-    local engine = rawget(_G, 'stingray')
-    local network, game = engine and engine.Network, engine and engine.GameSession
-    local session = network and safe_call(network.game_session)
-    if not session or not game then return nil, false end
-    local owner = safe_call(game.host or game.game_session_host, session)
-    local peer = safe_call(network.peer_id)
-    return owner, owner ~= nil and owner == peer
+local function poll_compass_players(D, now)
+    if CFG.cmp_on == false or (CFG.cmp_mates ~= true and CFG.cmp_team_pins ~= true) then
+        ST.cmp_players, ST.cmp_players_at, ST.cmp_players_good = nil, -99, -99
+        return nil
+    end
+    if now < ST.cmp_players_at then ST.cmp_players_at, ST.cmp_players_good = -99, -99 end
+    if now - ST.cmp_players_at >= 0.099999 and type(D.players) == 'function' then
+        ST.cmp_players_at = now
+        local ok, list = pcall(D.players, false)
+        if ok and type(list) == 'table' then
+            ST.cmp_players, ST.cmp_players_good = list, now
+        end
+    end
+    if ST.cmp_players and now - ST.cmp_players_good >= 0.30 then ST.cmp_players = nil end
+    return ST.cmp_players
+end
+
+local function update_hdr_state(now)
+    local SR = rawget(_G, 'stingray')
+    ST.hdr.update(type(SR) == 'table' and SR.Application or nil, now, CFG)
+    if ST.hdr.out.sig ~= ST.hdr_sig then
+        ST.hdr_sig = ST.hdr.out.sig
+        clear_all()
+    end
 end
 
 local function frame(dt)
@@ -2319,6 +2350,7 @@ local function frame(dt)
 
     local sc = clamp(CFG.scale or 1.0, 0.5, 2.0)
     ST.col_n = 0
+    update_hdr_state(now)
 
     local me = safe_call(D.player_ammo)
     local aim = safe_call(D.aim)
@@ -2632,16 +2664,12 @@ local function frame(dt)
     end
 
     local hx, hy, cluster_w = compute_cluster_geom(scr, sc)
-    ST.squad.update(D, now, CFG, squad_role())
-    ST.squad.step_map(now, dt, me, aim, CFG)
-    ST.squad.layout(scr, CFG)
     local hp_frac = read_hp_frac(me, ST.hp_disp)
     local bp_on = bp_mob.active
 
     if ST.canvases.bars_sh then
         ST.canvases.bars_sh:begin()
         draw_pass(fade.right, draw_bars, ST.canvases.bars_sh, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
-        draw_pass(ST.squad.out.map_open and 1 or fade.right, ST.squad.draw_shapes, ST.canvases.bars_sh, rgba)
         ST.canvases.bars_sh:finish()
     end
 
@@ -2864,13 +2892,13 @@ local function frame(dt)
             bo.first_person = CFG.blast_first_person
             bo.net_stats = CFG.blast_net_stats
             bo.length = CFG.blast_length
-            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh)
+            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh, ST.sc_live and ST.sc_world or nil)
         end
     elseif ST.blast then
         if CFG.blast_on == false then
             local bo = ST.blast_opts
             bo.on = false
-            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh)
+            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh, ST.sc_live and ST.sc_world or nil)
         else
             pcall(ST.blast.clear)
         end
@@ -2887,7 +2915,7 @@ local function frame(dt)
                 end
             end
             if ST.cmp then
-                local players = ST.squad.out.players
+                local players = poll_compass_players(D, now)
                 local co = ST.cmp_opts
                 co.cv_sh = ST.canvases.cmp_sh
                 co.cv_ui = ST.canvases.cmp_ui
@@ -2981,7 +3009,9 @@ end
 update = my_update
 shutdown = function(...)
     ST.fade.reset()
-    ST.squad.reset()
+    ST.hdr.reset()
+    ST.hdr_sig = '0'
+    ST.cmp_players, ST.cmp_players_at, ST.cmp_players_good = nil, -99, -99
     sync_bp_rate(rawget(_G, 'HD2Data'), nil)
     if ST.sup then pcall(ST.sup.reset) end
     if ST.field then pcall(ST.field.reset) end

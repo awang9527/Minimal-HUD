@@ -23,7 +23,7 @@ for candidate in (
 ALL_PROBES = [
     'perf_probe.lua',
     'hud_fade_probe.lua',
-    'squad_hud_probe.lua',
+    'hdr_perf3d_probe.lua',
     'v290_features_probe.lua',
     'support_modes_probe.lua',
     'orbital_probe.lua',
@@ -42,7 +42,7 @@ ALL_PROBES = [
 
 RETICLE_PREFIX_PROBES = {
     'hud_fade_probe.lua',
-    'squad_hud_probe.lua',
+    'hdr_perf3d_probe.lua',
     'canvas_probe.lua',
     'target_probe.lua',
     'native_settings_probe.lua',
