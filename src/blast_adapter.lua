@@ -435,6 +435,23 @@ function Module.new(E)
         else return T.s4_outer[pk] end
     end
 
+    local col_cache = {}
+    shared.color_frame = 0
+    local function cached_color(alpha, red, green, blue)
+        local key = red * 65536 + green * 256 + blue
+        local palette = col_cache[key]
+        if not palette then
+            palette = { frames = {} }
+            col_cache[key] = palette
+        end
+        local quant = math.floor(clamp(alpha, 255, 0, 255) / 4 + 0.5)
+        if palette.frames[quant] ~= shared.color_frame then
+            palette[quant] = E.Color(math.min(255, quant * 4), red, green, blue)
+            palette.frames[quant] = shared.color_frame
+        end
+        return palette[quant]
+    end
+
     local host = {
         scope = scope,
         cfg = shared,
@@ -451,7 +468,7 @@ function Module.new(E)
         world = function() return world end,
         world_id = function() return epoch or world end,
         in_mission = function() return live(world) end,
-        color = function(r, g, b, a) return E.Color(a or 255, r, g, b) end,
+        color = function(red, green, blue, alpha) return cached_color(alpha, red, green, blue) end,
         line = enqueue,
         camera = function() return current_camera end,
         spawn = spawn,
@@ -834,6 +851,7 @@ function Module.new(E)
     end
 
     local function abandon()
+        col_cache, shared.color_frame = {}, 0
         stats = nil
         -- The engine owns the old world and its resources during teardown.
         host.Glow = nil
@@ -1095,6 +1113,7 @@ function Module.new(E)
         end
         local ep = mission.epoch
         if world ~= w or epoch ~= ep then abandon() end
+        shared.color_frame = shared.color_frame + 1
         local bc = math.floor(tonumber(opts.color) or tonumber(theme_id) or 1)
         cur_theme = math.max(1, math.min(5, bc))
         cur_ring_style = math.max(1, math.min(3, math.floor(tonumber(opts.ring_style) or 2)))
@@ -1300,9 +1319,9 @@ function Module.new(E)
                 local actual = I.C.faint and I.C.faint.out == true
                 if cfg.memory and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
                     local pal = arc_palette(I.SM.red == true)
-                    circle_3d(center, rr, E.Color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3]))
+                    circle_3d(center, rr, cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3]))
                     if cfg.core and hth and hth.solid and hth.solid > 0 and hth.solid < 0.7 * rr then
-                        circle_3d(center, hth.solid, E.Color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3]))
+                        circle_3d(center, hth.solid, cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3]))
                     end
                 end
                 flush()
@@ -1439,10 +1458,10 @@ function Module.new(E)
             if cfg.memory and (not gun_cand.w.per or gun_cand.w.per.circle)
                and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
                 local pal = arc_palette(I.SM.red == true)
-                local col_o = E.Color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3])
+                local col_o = cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3])
                 circle_3d(center, rr, col_o)
                 if cfg.core and gun_cand.solid and gun_cand.solid < 0.7 * rr then
-                    local col_i = E.Color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3])
+                    local col_i = cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3])
                     circle_3d(center, gun_cand.solid, col_i)
                 end
             end

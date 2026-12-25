@@ -110,8 +110,53 @@ frames(3)
 assert(peak_rgb > 224, 'SDR brightness not restored: ' .. peak_rgb)
 
 -- 4. Waypoint Tether P2 pooled zero-GC check
+do
+    local guard = require('mods/minimal_hud/hub_guard').new()
+    local out = guard.out
+    local diag = { step_failures = 0, hub = { aborted_steps = 0 } }
+    local state, polls = 'ready', 0
+    local data = {
+        state = function() return state, 'hub: E_SERIALIZE' end,
+        diagnostics = function() polls = polls + 1; return diag end,
+    }
+    local function check(at, level, marks, entities, supply, battle, enabled)
+        guard.update(data, at, 0, enabled)
+        assert(out.level == level and out.age == at, 'guard level at '..at)
+        assert(guard.allow('marks') == marks and guard.allow('entities') == entities)
+        assert(guard.allow('supply') == supply and guard.allow('battle') == battle)
+        assert(guard.allow('bp_boost') == (level == 0))
+        assert(out.hz_cap == (level == 0 and 2 or 1) and out.entities_dt == (level == 0 and 0.08 or 0.20))
+    end
+    check(0.2, 0, false, false, false, false)
+    check(1.1, 0, true, false, false, false)
+    check(1.6, 0, true, true, false, false)
+    check(2.1, 0, true, true, true, false)
+    check(2.6, 0, true, true, true, true)
+    diag.step_failures = 1
+    check(2.7, 0, true, true, true, true)
+    assert(polls == 5)
+    check(3, 1, true, true, true, true)
+    diag.hub.aborted_steps = 1
+    check(4, 2, false, false, false, true)
+    state = 'failed'
+    check(5, 3, false, false, false, false)
+    check(44.9, 3, false, false, false, false)
+    state = 'ready'
+    check(45, 2, false, false, false, true)
+    check(65, 1, true, true, true, true)
+    check(85, 0, true, true, true, true)
+    diag.aborted_steps = 2
+    check(86, 1, true, true, true, true)
+    check(0.2, 0, true, true, true, true, false)
+    check(0.2, 0, false, false, false, false)
+    check(0.3, 0, true, true, true, true, false)
+    data.state, data.diagnostics = error, error
+    check(3, 0, true, true, true, true)
+end
+
 local Tether = require('mods/minimal_hud/waypoint_tether')
 local line_adds, dispatches = 0, 0
+local color_calls, resets, pin_dist = 0, 0, 80
 local fake_world = {}
 local fake_line = {}
 local mock_e = {
@@ -121,7 +166,7 @@ local mock_e = {
         destroy_line_object = function() end,
     },
     LineObject = {
-        reset = function() end,
+        reset = function() resets = resets + 1 end,
         add_line = function() line_adds = line_adds + 1 end,
         dispatch = function() dispatches = dispatches + 1 end,
     },
@@ -144,11 +189,15 @@ local mock_e = {
         game_object_field = function(_, id, f)
             if id == 101 then return 202 end
             if f == 'kv9qrhc' then return 1 end
-            if f == 'wfxoobb' then return { x = 80, y = 40, z = 2 } end
+            if f == 'wfxoobb' then return { x = pin_dist, y = 0, z = 2 } end
         end,
     },
     Vector3 = function(x, y, z) return { x = x, y = y, z = z } end,
-    Color = function(a, r, g, b) return { r, g, b, a } end,
+    Color = function(alpha, red, green, blue)
+        assert(alpha == 255 or (alpha >= 0 and alpha < 255 and alpha % 4 == 0))
+        color_calls = color_calls + 1
+        return { red, green, blue, alpha }
+    end,
 }
 local tether = Tether.new(mock_e)
 local mis = { in_mission = true, epoch = 1 }
@@ -158,9 +207,33 @@ for i = 1, 20 do
     tether.step(10 + i * 0.05, mis, me_t, aim_t, { on = true, style = 1, color = 1, xray = 2, alpha = 90 }, fake_world)
 end
 assert(tether.active and line_adds > 0 and dispatches > 0)
+local colors, segments = color_calls, line_adds
+assert(colors * 3 < segments, colors..' colors for '..segments..' lines')
+local opts = { on = true, style = 2, color = 1, xray = 1, alpha = 90 }
+local function draw(at)
+    local before = line_adds
+    tether.step(at, mis, me_t, aim_t, opts, fake_world)
+    assert(tether.active and tether.dist == pin_dist)
+    return line_adds - before
+end
+pin_dist = 20
+draw(12)
+local near = draw(13)
+pin_dist = 180
+draw(14)
+local far = draw(15)
+assert(near > 0 and near < far)
+local dispatched, reset_count = dispatches, resets
+opts.load_level = 3
+assert(draw(15.01) == 0 and draw(15.049) == 0 and dispatches == dispatched and resets == reset_count)
+assert(draw(15.051) > 0 and dispatches > dispatched)
+opts.load_level = 2
+assert(draw(15.08) == 0 and draw(15.085) > 0)
+aim_t.aiming = true
+assert(draw(15.2) < far)
 tether.clear()
 assert(not tether.active)
 
 assert(remote == 0 and #errors == 0, 'guest isolation or errors failed')
 shutdown()
-return 'HDR eye-care auto/cap/off, 33 bars_sh rects, compass D.players(false), pooled 3D tether & guest isolation PASS'
+return string.format('HDR, 33 bars_sh rects, compass, guest isolation, guard, tether %d colors/%d lines, near/far %d/%d, throttle PASS', colors, segments, near, far)

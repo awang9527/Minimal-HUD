@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.0.2'
+local VERSION = 'minimal_hud v3.0.5'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -22,6 +22,7 @@ local CFG = {
     fade_on = false, fade_idle = 25, fade_hold_sg = false,
     ads_dim_on = false, ads_dim = 45,
     hdr_mode = 1, hdr_cap = 88,
+    hub_guard = true,
 
     -- Center curved arc
     arc_show = true,
@@ -166,6 +167,7 @@ local LAYER = {
 local CANVAS_NAMES = { 'arc_sh', 'target', 'ret_sh', 'bars_sh', 'veh_sh', 'cmp_sh', 'ret_ui', 'hud_icons', 'cmp_ui', 'hud_nums', 'bp_time', 'veh_ui', 'sg_icons', 'sg_time', 'supply', 'field_3d' }
 
 local ST = {
+    guard = require('mods/minimal_hud/hub_guard').new(),
     fade = require('mods/minimal_hud/hud_fade').new(),
     hdr = require('mods/minimal_hud/hdr_ink').new(),
     hdr_sig = '0',
@@ -970,6 +972,10 @@ local function register_options(now)
     slider('hdr_cap', P_MAIN, 'HDR 护眼亮度上限 (%)', 'HDR Brightness Cap (%)', 68, 100, 4, 88,
         '护眼柔光生效时的最大通道亮度百分比（默认 88% ≈ 224/255）。', 'Peak RGB channel cap when HDR eye-care is active (default 88%).',
         function(v) CFG.hdr_cap = v end)
+    toggle('hub_guard', P_MAIN, 'Data Hub 稳帧护航 (错峰 + 自动降级)', 'Data Hub Stability Guard (Stagger & Auto-Degrade)', true,
+        '进任务前 2.5 秒错峰拉取重型租约，高负载丢步时自动分档暂缓非核心 3D 扫描并自恢复，全力保核心战斗 HUD 流畅。',
+        'Staggers heavy Data Hub leases during mission entry and auto-degrades non-core 3D scans when Hub steps fail, auto-recovering once stable.',
+        function(v) CFG.hub_guard = v end)
     toggle('arc_show', P_MAIN, '中心弧形弹药/热量条', 'Center Curved Ammo/Heat Arc', true,
         '在准星下方显示分段弹药/装弹进度/能量过热与爆炸警示弧。', 'Show center curved segmented ammo, reload, heat & danger arc.',
         function(v) CFG.arc_show = v end)
@@ -2212,6 +2218,7 @@ local function sync_bp_rate(D, want_hz)
 end
 
 local function reset_mission_state()
+    ST.guard.reset()
     clear_all()
     ST.fade.reset()
     ST.hdr.reset()
@@ -2331,6 +2338,7 @@ local function frame(dt)
         ST.in_mission = true
         ST.mission_at = now
     end
+    ST.guard.update(D, now, ST.mission_at, CFG.hub_guard ~= false)
 
     -- ESC / Mod Options / Alt-Tab hide & staggered resume
     window_state(now, dt)
@@ -2585,11 +2593,9 @@ local function frame(dt)
     local want_veh_fb = (CFG.veh_on ~= false or CFG.mech_on ~= false)
         and ((ST.veh and type(ST.veh.is_seated) == 'function' and ST.veh.is_seated())
             or (type(me) == 'table' and type(me.weapon) == 'table' and me.weapon.slot == nil))
-    if (want_field or want_veh_fb) and type(D.entities) == 'function' then
-        local filt = want_field
-            and ((CFG.field_turret_on ~= false) and ENT_FILTER_ALL or ENT_FILTER_FRIENDLY)
-            or ENT_FILTER_VEH
-        if ST.ent_cache_filt == filt and (now - ST.ent_cache_at) < 0.08 then
+    if (want_veh_fb or (want_field and ST.guard.out.allow_entities)) and type(D.entities) == 'function' then
+        local filt = want_veh_fb and ENT_FILTER_VEH or ((CFG.field_turret_on ~= false) and ENT_FILTER_ALL or ENT_FILTER_FRIENDLY)
+        if not want_veh_fb and ST.ent_cache_filt == filt and (now - ST.ent_cache_at) < ST.guard.out.entities_dt then
             field_ents = ST.ent_cache
         else
             field_ents = safe_call(D.entities, filt)
@@ -2643,7 +2649,7 @@ local function frame(dt)
     -- Edge-triggered dynamic backpack refresh boost (Data Hub 0.6.5+ / 0.7.0 D.set_rate)
     -- Boosts backpacks to 24 Hz only while wearing active mobility/shield/warp/drone packs; auto-revokes otherwise.
     local want_bp_hz = (CFG.bp_boost_hz ~= false and bp_mob.active and bp_mob.kind ~= 'deposit') and 24 or nil
-    sync_bp_rate(D, want_bp_hz)
+    sync_bp_rate(D, ST.guard.out.allow_bp_boost and want_bp_hz or nil)
 
     -- 2. Stamina (safe 4-gate vvhx8ga reader, staggered after resume)
     local stam_st = nil
@@ -2690,7 +2696,7 @@ local function frame(dt)
         if ST.sup then
             local so = ST.sup_opts
             so.cv = ST.canvases.supply
-            so.enabled = (CFG.pickup_on ~= false)
+            so.enabled = (CFG.pickup_on ~= false) and ST.guard.out.allow_supply
             so.scene_ok = eng_ok
             so.world = ST.sc_live and ST.sc_world or nil
             so.show_ammo = (CFG.show_ammo ~= false)
@@ -2702,7 +2708,7 @@ local function frame(dt)
             so.show_supply = (CFG.show_supply ~= false)
             so.range_supply = CFG.range_supply
             so.max_items = CFG.pickup_max
-            so.hz = CFG.pickup_hz
+            so.hz = math.min(CFG.pickup_hz or 1, ST.guard.out.hz_cap)
             ST.sup.step(now, m, me, aim, so, sc)
         end
     end
@@ -2741,7 +2747,7 @@ local function frame(dt)
 
     -- 7b. World-Space 3D Field Entities HUD (v2.0: Sentries / Emplacements / Parked Vehicles / Hostile Turrets)
     if ST.canvases.field_3d then
-        if res_age >= 0.18 and want_field then
+        if res_age >= 0.18 and want_field and ST.guard.out.allow_entities then
             if not ST.field then
                 local ok_f, mod_f = pcall(require, 'mods/minimal_hud/field_hud')
                 if ok_f and type(mod_f) == 'table' and type(mod_f.new) == 'function' then
@@ -2762,7 +2768,7 @@ local function frame(dt)
                 fo.range_friendly = CFG.field_range
                 fo.range_turret = CFG.field_turret_range
                 fo.max_items = CFG.field_max
-                fo.hz = CFG.pickup_hz
+                fo.hz = math.min(CFG.pickup_hz or 1, ST.guard.out.hz_cap)
                 fo.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
                 pcall(ST.field.step, now, m, me, aim, field_ents, fo, sc)
             end
@@ -2784,6 +2790,7 @@ local function frame(dt)
             if ST.tether then
                 local to = ST.tether_opts
                 to.on = true
+                to.load_level = ST.guard.out.level
                 to.style = CFG.tether_style
                 to.color = CFG.tether_color
                 to.xray = CFG.tether_xray
@@ -2818,7 +2825,7 @@ local function frame(dt)
             eo.t2 = (CFG.target_t2 ~= false)
             eo.t3 = (CFG.target_t3 ~= false)
             eo.t4 = (CFG.target_t4 ~= false)
-            eo.marks_on = (CFG.target_marks_on ~= false)
+            eo.marks_on = (CFG.target_marks_on ~= false) and ST.guard.out.allow_marks
             eo.zones_on = (CFG.target_zones_on ~= false)
             eo.direct_only = (CFG.target_direct_only ~= false)
             eo.dx = CFG.target_dx
@@ -2886,8 +2893,8 @@ local function frame(dt)
             bo.secondary = CFG.blast_secondary
             bo.support_mode = CFG.blast_support_mode
             bo.ball_arc = CFG.blast_ball_arc
-            bo.strat = CFG.blast_strat
-            bo.hazards = CFG.blast_hazards
+            bo.strat = (CFG.blast_strat == true) and ST.guard.out.allow_battle
+            bo.hazards = (CFG.blast_hazards == true) and ST.guard.out.allow_battle
             bo.enemy_appearance = CFG.blast_enemy_appearance
             bo.first_person = CFG.blast_first_person
             bo.net_stats = CFG.blast_net_stats
@@ -3008,6 +3015,7 @@ end
 
 update = my_update
 shutdown = function(...)
+    ST.guard.reset()
     ST.fade.reset()
     ST.hdr.reset()
     ST.hdr_sig = '0'

@@ -37,6 +37,7 @@ LUA_MODULES = [
     ('src/presets.lua', 'mods/minimal_hud/presets', False),
     ('src/hud_fade.lua', 'mods/minimal_hud/hud_fade', False),
     ('src/hdr_ink.lua', 'mods/minimal_hud/hdr_ink', False),
+    ('src/hub_guard.lua', 'mods/minimal_hud/hub_guard', False),
     ('src/weapon_state.lua', 'mods/minimal_hud/weapon_state', False),
     ('src/supply_3d.lua', 'mods/minimal_hud/supply_3d', False),
     ('src/vehicle_hud.lua', 'mods/minimal_hud/vehicle_hud', False),

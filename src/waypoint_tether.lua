@@ -97,6 +97,7 @@ function M.new(E)
     local av_player, av_goid, av_next = nil, nil, 0
 
     local prev_t = 0
+    local col_cache, color_frame = {}, 0
     local fade_cur = 1.0
     local last_px, last_py = nil, nil
     local pin_z_hint, smooth_gz = nil, nil
@@ -144,9 +145,19 @@ function M.new(E)
         return V3(x, y, z)
     end
 
-    local function rgba(c, a)
-        local ia = math.floor(clamp(a, 0, 255) + 0.5)
-        return COL(ia, c[1], c[2], c[3])
+    local function rgba(rgb, alpha)
+        local key = rgb[1] * 65536 + rgb[2] * 256 + rgb[3]
+        local palette = col_cache[key]
+        if not palette then
+            palette = { frames = {} }
+            col_cache[key] = palette
+        end
+        local quant = math.floor(clamp(alpha, 0, 255) / 4 + 0.5)
+        if palette.frames[quant] ~= color_frame then
+            palette[quant] = COL(math.min(255, quant * 4), rgb[1], rgb[2], rgb[3])
+            palette.frames[quant] = color_frame
+        end
+        return palette[quant]
     end
 
     local function verify_schema()
@@ -254,6 +265,7 @@ function M.new(E)
             if live(w) then call(W.destroy_line_object, w, obj) end
         end
         lines_owned, line_d, line_x = {}, nil, nil
+        col_cache, color_frame, prev_t = {}, 0, 0
         dirty_d, dirty_x = false, false
         schema_checked, schema_ok = false, false
         av_player, av_goid, av_next = nil, nil, 0
@@ -332,7 +344,9 @@ function M.new(E)
         ex_buf[3], ey_buf[3] = bx - ca, by - sa
         ex_buf[4], ey_buf[4] = bx + sa, by - ca
 
-        local function push_diamond(is_xray, a_mul)
+        for pass = 1, (xray_mode == 2 and 2 or 1) do
+            local is_xray = xray_mode == 3 or pass == 2
+            local a_mul = xray_mode == 3 and 0.95 or (is_xray and 0.62 or 1.0)
             local cw = rgba(pal.w, 240 * master_a * a_mul)
             local cp = rgba(pal.p, 210 * master_a * a_mul)
             local cs = rgba(pal.s, 175 * master_a * a_mul)
@@ -343,16 +357,6 @@ function M.new(E)
                 push_line(is_xray, bx, by, top_z - rh, ex_buf[k], ey_buf[k], top_z, cp)
                 push_line(is_xray, ex_buf[k], ey_buf[k], top_z, ex_buf[nk], ey_buf[nk], top_z, cs)
             end
-        end
-
-        -- xray_mode: 1 = Terrain Occluded (default), 2 = Smart X-Ray, 3 = Always X-Ray
-        if xray_mode == 3 then
-            push_diamond(true, 0.95)
-        elseif xray_mode == 1 then
-            push_diamond(false, 1.0)
-        else
-            push_diamond(false, 1.0)
-            push_diamond(true, 0.62)
         end
 
         local gr = clamp(d_cam * 0.012, 1.1, 2.8)
@@ -389,6 +393,26 @@ function M.new(E)
         if is_xray then dirty_x = true else dirty_d = true end
     end
 
+    local function push_seg(index, camx, camy, camz, xray_mode, master_a, progress, col_core, col_halo, halo_px, ghost_col)
+        local x0, y0, z0 = cx_buf[index - 1], cy_buf[index - 1], cz_buf[index - 1]
+        local x1, y1, z1 = cx_buf[index], cy_buf[index], cz_buf[index]
+        local primary_xray = (xray_mode == 3 and progress >= 0.04)
+        if col_core then
+            push_line(primary_xray, x0, y0, z0, x1, y1, z1, col_core)
+        end
+        if master_a >= 0.25 and col_halo and halo_px and halo_px > 0 then
+            local mx_s, my_s, mz_s = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
+            local sx, sy, sz, d_cam = view_perp(mx_s, my_s, mz_s, x1 - x0, y1 - y0, z1 - z0, camx, camy, camz)
+            local off = d_cam * halo_px
+            local ox, oy, oz = sx * off, sy * off, sz * off
+            push_line(primary_xray, x0 + ox, y0 + oy, z0 + oz, x1 + ox, y1 + oy, z1 + oz, col_halo)
+            push_line(primary_xray, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, col_halo)
+        end
+        if xray_mode == 2 and ghost_col and progress >= 0.05 then
+            push_line(true, x0, y0, z0, x1, y1, z1, ghost_col)
+        end
+    end
+
     local function step_body(now, mission, me, aim, opts, live_world)
         if not (W.create_line_object and W.destroy_line_object and L.add_line and L.reset and L.dispatch and V3 and COL) then
             hide(); R.status = 'NO API'; return
@@ -405,9 +429,6 @@ function M.new(E)
             release()
             world, epoch = w, ep
         end
-
-        local dt = clamp(now - prev_t, 0.001, 0.1)
-        prev_t = now
 
         if type(me) ~= 'table' or me.life == 'dead' then
             hide(); R.status = 'WAIT PLAYER'; return
@@ -443,6 +464,14 @@ function M.new(E)
             hide(); R.status = 'ARRIVED'; return
         end
 
+        local level = opts.load_level or 0
+        local elapsed = now - prev_t
+        if level >= 2 and (dirty_d or dirty_x) and elapsed >= 0 and elapsed < (level >= 3 and 0.050 or 0.033) then
+            return
+        end
+        local dt = clamp(elapsed, 0.001, 0.1)
+        prev_t = now
+        color_frame = color_frame + 1
         local target_gz = nil
         if math.abs(pz) > 0.05 and math.abs(pz) < 400 then
             target_gz = pz
@@ -496,7 +525,7 @@ function M.new(E)
         local bz = smooth_gz + (style == 3 and 3.05 or 0.90)
         local px_perp, py_perp = -ty, tx
 
-        local N_SEG = (style == 3) and 60 or 52
+        local N_SEG = (dist < 35) and 24 or ((dist < 120) and 36 or 48)
         local deploy_u = clamp((now - deploy_t0) / 0.42, 0.04, 1.0)
         deploy_u = 1 - (1 - deploy_u) * (1 - deploy_u)
         local max_i = math.max(2, math.floor(N_SEG * deploy_u + 0.5))
@@ -531,23 +560,6 @@ function M.new(E)
         end
 
         qd_n, qx_n = 0, 0
-        local function push_seg(x0, y0, z0, x1, y1, z1, u, col_core, col_halo, halo_px, ghost_col)
-            local primary_xray = (xray_mode == 3 and u >= 0.04)
-            if col_core then
-                push_line(primary_xray, x0, y0, z0, x1, y1, z1, col_core)
-            end
-            if col_halo and halo_px and halo_px > 0 then
-                local mx_s, my_s, mz_s = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
-                local sx, sy, sz, d_cam = view_perp(mx_s, my_s, mz_s, x1 - x0, y1 - y0, z1 - z0, camx, camy, camz)
-                local off = d_cam * halo_px
-                local ox, oy, oz = sx * off, sy * off, sz * off
-                push_line(primary_xray, x0 + ox, y0 + oy, z0 + oz, x1 + ox, y1 + oy, z1 + oz, col_halo)
-                push_line(primary_xray, x0 - ox, y0 - oy, z0 - oz, x1 - ox, y1 - oy, z1 - oz, col_halo)
-            end
-            if xray_mode == 2 and ghost_col and u >= 0.05 then
-                push_line(true, x0, y0, z0, x1, y1, z1, ghost_col)
-            end
-        end
 
         if style == 1 then
             local c_rate = clamp(32.0 / math.max(dist, 30.0), 0.36, 0.68)
@@ -563,12 +575,12 @@ function M.new(E)
                     local c_w = rgba(pal.w, 250 * k * master_a)
                     local c_p = rgba(pal.p, 175 * k * master_a)
                     local c_g = rgba(pal.w, 115 * k * master_a)
-                    push_seg(cx_buf[i - 1], cy_buf[i - 1], cz_buf[i - 1], cx_buf[i], cy_buf[i], cz_buf[i],
+                    push_seg(i, camx, camy, camz, xray_mode, master_a,
                         u, c_w, c_p, 0.0005 + 0.0010 * k, c_g)
                 else
                     local c_base = rgba(pal.p, 95 * master_a * end_f)
                     local c_g = rgba(pal.p, 48 * master_a * end_f)
-                    push_seg(cx_buf[i - 1], cy_buf[i - 1], cz_buf[i - 1], cx_buf[i], cy_buf[i], cz_buf[i],
+                    push_seg(i, camx, camy, camz, xray_mode, master_a,
                         u, c_base, nil, 0, c_g)
                 end
             end
@@ -594,7 +606,7 @@ function M.new(E)
                 local c_w = rgba(pal.w, 228 * master_a * end_f)
                 local c_p = rgba(pal.p, 128 * master_a * end_f)
                 local c_g = rgba(pal.p, 68 * master_a * end_f)
-                push_seg(cx_buf[i - 1], cy_buf[i - 1], cz_buf[i - 1], cx_buf[i], cy_buf[i], cz_buf[i],
+                push_seg(i, camx, camy, camz, xray_mode, master_a,
                     u, c_w, c_p, 0.00095, c_g)
             end
             local p_rate = clamp(18.0 / math.max(dist, 22.0), 0.14, 0.45)
@@ -629,7 +641,7 @@ function M.new(E)
                 local c_w = rgba(pal.w, math.min(255, (215 * env + 70 * boost) * master_a))
                 local c_p = rgba(pal.p, math.min(230, (125 * env + 75 * boost) * master_a))
                 local c_g = rgba(pal.p, math.min(135, (72 * env + 45 * boost) * master_a))
-                push_seg(cx_buf[i - 1], cy_buf[i - 1], cz_buf[i - 1], cx_buf[i], cy_buf[i], cz_buf[i],
+                push_seg(i, camx, camy, camz, xray_mode, master_a,
                     u, c_w, c_p, 0.00095 + 0.00055 * boost, c_g)
             end
             if su > 0.03 and su < deploy_u * 0.99 then
