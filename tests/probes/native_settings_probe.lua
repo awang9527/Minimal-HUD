@@ -28,7 +28,7 @@ end
 mission.in_mission = false
 require('mods/minimal_hud/main')
 frames(5)
-assert(total == 113 and writes == 0, 'option count '..total)
+assert(total == 116 and writes == 0, 'option count '..total)
 for _,key in ipairs({'fade_on','fade_hold_sg','ads_dim_on','squad_on'}) do
     local spec = options[prefix..key]
     assert(spec.mod_id == prefix..'main' and spec.type == 'toggle' and spec.default == false, key)
@@ -59,7 +59,7 @@ set('ret_on', false); frames(2)
 assert(not layers[63].images.ui_ret_dot, 'native reticle switch off')
 MDL.panel.visible = true
 frames(6)
-assert(total == 113 and writes == 0 and obsolete == 0 and #errors == 0)
+assert(total == 116 and writes == 0 and obsolete == 0 and #errors == 0)
 for choice = 2, 4 do
     written, writes = {}, 0
     set('preset', choice)
@@ -93,4 +93,4 @@ for choice = 2, 4 do
     assert(writes == before)
 end
 shutdown()
-return '9 native pages / 113 settings; saved preset zero writes, all preset values and callback guards PASS'
+return '9 native pages / 116 settings; saved preset zero writes, all preset values and callback guards PASS'

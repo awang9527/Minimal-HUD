@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v3.0.0 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v3.0.1 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 40,
-  "Description": "简约战术 HUD v3.0.0 · 沉浸式脱战自动淡隐、开镜右侧面板淡化、极简队友状态条（生命值、弹药与针剂提醒）。 | Minimal Tactical HUD v3.0.0 · Dynamic Immersive Fade, ADS Right-Cluster Dim and Minimal Squad Status Strip with health, ammo and stim alerts.",
+  "Version": 41,
+  "Description": "简约战术 HUD v3.0.1 · 左下角战术玻璃队友面板，显示原版呼号、针剂与手雷余量，随地图滑动。 | Minimal Tactical HUD v3.0.1 · Bottom-left tactical glass squad panel with native callsigns, stim and grenade counts, and map-follow animation.",
   "Options": [
     {
-      "Name": "简约战术HUD v2.9.8 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v3.0.1 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

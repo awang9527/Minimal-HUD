@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.0.0'
+local VERSION = 'minimal_hud v3.0.1'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -21,6 +21,7 @@ local CFG = {
     hide_in_menu = true,
     fade_on = false, fade_idle = 25, fade_hold_sg = false,
     ads_dim_on = false, ads_dim = 45, squad_on = false,
+    squad_map_key = 1, squad_dx = 0, squad_dy = 0,
 
     -- Center curved arc
     arc_show = true,
@@ -381,6 +382,7 @@ end
 
 local function set_all_hidden(want_hide)
     if want_hide then
+        ST.squad.reset_map()
         if not ST.win_hidden then
             ST.win_hidden = true
             for i = 1, #CANVAS_NAMES do
@@ -931,9 +933,21 @@ local function register_options(now)
         function(v) CFG.ads_dim_on = v end)
     slider('ads_dim', P_MAIN, '开镜右侧面板不透明度 (%)', 'ADS Right Cluster Opacity (%)', 15, 100, 5, 45,
         '独立于脱战淡隐。', 'Independent of idle fade.', function(n) CFG.ads_dim = n end)
-    toggle('squad_on', P_MAIN, '极简队友状态条', 'Minimal Squad Status Strip', false,
-        '队友生命值、弹药不足（黄点）和针剂耗尽（红点）。', 'Teammate health, low ammo (amber) and empty stims (red).',
+    toggle('squad_on', P_MAIN, '左下角队友战术玻璃面板', 'Bottom-Left Tactical Glass Squad Panel', false,
+        '原版呼号、针剂与手雷余量，随地图滑动，不显示血条。', 'Native callsigns, stims and grenades. Follows the map without teammate health bars.',
         function(v) CFG.squad_on = v end)
+    reg('squad_map_key', {
+        type = 'choice', mod = P_MAIN.title, mod_id = P_MAIN.id,
+        label = T('队友面板地图联动', 'Squad Panel Map Follow'),
+        choices = { T('Tab 联动展开 (默认)', 'Follow Tab (default)'), T('M 键联动展开', 'Follow M'),
+            T('固定在展开外侧', 'Fixed Expanded Position') },
+        default = 1,
+        description = T('跟随地图按键，支持点按与长按。', 'Follow map taps and holds.'),
+    }, function(value) CFG.squad_map_key = tonumber(value) or 1 end)
+    slider('squad_dx', P_MAIN, '队友面板水平偏移', 'Squad Panel X Offset', -120, 240, 2, 0,
+        '正值向右。', 'Positive moves right.', function(value) CFG.squad_dx = value end)
+    slider('squad_dy', P_MAIN, '队友面板垂直偏移', 'Squad Panel Y Offset', -160, 160, 2, 0,
+        '正值向下。', 'Positive moves down.', function(value) CFG.squad_dy = value end)
     toggle('arc_show', P_MAIN, '中心弧形弹药/热量条', 'Center Curved Ammo/Heat Arc', true,
         '在准星下方显示分段弹药/装弹进度/能量过热与爆炸警示弧。', 'Show center curved segmented ammo, reload, heat & danger arc.',
         function(v) CFG.arc_show = v end)
@@ -1493,7 +1507,7 @@ end
 -- ---------------------------------------------------------------- Right Cluster Layout & Rendering
 local function compute_cluster_geom(scr, sc)
     local w = 166 * sc
-    local h = (CFG.squad_on and 172 or 128) * sc
+    local h = 128 * sc
     local x = clamp(scr.w * 0.5 + CFG.hud_dx * sc, 16, math.max(16, scr.w - w - 76 * sc))
     local y = clamp(scr.h * 0.5 + CFG.hud_dy * sc, 16, math.max(16, scr.h - h - 16))
     return math.floor(x + 0.5), math.floor(y + 0.5), w
@@ -1983,7 +1997,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
     local show_c = (cons and cons.valid) == true
-    if not show_wpn and not show_ball and not show_c then
+    if not show_wpn and not show_ball and not show_c and not ST.squad.out.visible then
         if ST.dedup.hud_icons ~= '' then cv:clear(); ST.dedup.hud_icons = '' end
         return
     end
@@ -2004,6 +2018,7 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         bp_active and '1' or '0',
         c_key)
     key = key .. '|A' .. ST.fade.out.right_q
+    key = key .. '|S' .. ST.squad.out.icon_key .. '|M' .. (ST.squad.out.map_open and '1' or '0')
     if ST.dedup.hud_icons == key then return end
 
     cv:begin()
@@ -2077,6 +2092,9 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         cv:image('mods/minimal_hud/img/stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, { color = s_col })
         cv:image('mods/minimal_hud/img/' .. n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, { color = g_col })
     end
+    if ST.squad.out.map_open then opacity = 1 end
+    ST.squad.draw_icons(cv, rgba)
+    opacity = ST.fade.out.right_q / 100
     cv:finish()
     ST.dedup.hud_icons = key
 end
@@ -2106,12 +2124,15 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     key = key .. '|' .. label
     if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
     key = key .. '|A' .. ST.fade.out.right_q .. '|S' .. ST.squad.out.text_key
+    key = key .. '|M' .. (ST.squad.out.map_open and '1' or '0')
     if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q end
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
+    if ST.squad.out.map_open then opacity = 1 end
     ST.squad.draw_text(cv, rgba)
+    opacity = ST.fade.out.right_q / 100
     if label ~= '' then
         opacity = ST.fade.out.arc_q / 100
         local center = scr.w * 0.5
@@ -2235,6 +2256,17 @@ local function read_hp_frac(me, hp_disp)
     end
     if hp_disp >= 0 then return ST.hp_raw end
     return 1
+end
+
+local function squad_role()
+    if not CFG.squad_on then return end
+    local engine = rawget(_G, 'stingray')
+    local network, game = engine and engine.Network, engine and engine.GameSession
+    local session = network and safe_call(network.game_session)
+    if not session or not game then return nil, false end
+    local owner = safe_call(game.host or game.game_session_host, session)
+    local peer = safe_call(network.peer_id)
+    return owner, owner ~= nil and owner == peer
 end
 
 local function frame(dt)
@@ -2600,15 +2632,16 @@ local function frame(dt)
     end
 
     local hx, hy, cluster_w = compute_cluster_geom(scr, sc)
-    ST.squad.update(D, now, CFG)
-    ST.squad.layout(scr, hx, hy, sc, aim, CFG)
+    ST.squad.update(D, now, CFG, squad_role())
+    ST.squad.step_map(now, dt, me, aim, CFG)
+    ST.squad.layout(scr, CFG)
     local hp_frac = read_hp_frac(me, ST.hp_disp)
     local bp_on = bp_mob.active
 
     if ST.canvases.bars_sh then
         ST.canvases.bars_sh:begin()
         draw_pass(fade.right, draw_bars, ST.canvases.bars_sh, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
-        draw_pass(fade.right, ST.squad.draw_shapes, ST.canvases.bars_sh, rgba)
+        draw_pass(ST.squad.out.map_open and 1 or fade.right, ST.squad.draw_shapes, ST.canvases.bars_sh, rgba)
         ST.canvases.bars_sh:finish()
     end
 
