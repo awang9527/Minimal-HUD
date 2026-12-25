@@ -101,9 +101,11 @@ player.backpack=nil; objects[33],objects[46]=nil,nil
 hold('support',81010,1,1,'rounds'); no_mode('do not use stowed C4 during pickup')
 objects[33]=launcher; expect('GR8 pickup','mode_heat','破甲')
 objects[33],objects[45],objects[77]=nil,nil,remote_unit
+remote_unit.jkcsuw=true
 hold('support',81006,nil,nil,'rounds'); expect('support without magazine','mode_deploy','部署')
 rifle_up(); tick(); remote_unit.ozvglfc=336
 hold('support',81006,1,1,'rounds'); expect('support single charge','mode_detonate','引爆')
+remote_unit.jkcsuw=false
 player.backpack={entity=81005,count=4,max=6}; objects[46]=pack
 hold('slot_1c',81004,4,6,'rounds'); player.weapon.backpack_fed=true
 expect('pack-fed count independent from mode','mode_detonate','引爆')

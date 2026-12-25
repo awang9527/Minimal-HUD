@@ -1055,6 +1055,7 @@ function M.new()
     end
 
     local function silo_shape(weapon)
+        if not TACTICAL_BELT_SLOTS[weapon.slot] and finite(weapon.mags_max) and weapon.mags_max > 0 then return false end
         if not (TACTICAL_BELT_SLOTS[weapon.slot] or weapon.slot == 'support')
             or weapon.heat or weapon.ammo_type == 'heat' then return false end
         return (not finite(weapon.rounds) or weapon.rounds <= 1)
@@ -1112,14 +1113,19 @@ function M.new()
         end
         local group, candidates = belt and BELT_GROUP or slot, belt and WM_BY_BELT or WM_BY_SLOT[slot]
         local belt_remote = belt and not WM.use_generic
+        local has_mags = finite(weapon.mags_max) and weapon.mags_max > 0
         local single = (not finite(weapon.capacity) or weapon.capacity <= 1)
             and (not finite(weapon.rounds) or weapon.rounds <= 1)
-        local linked = weapon.capacity == BELT_BP_DEFAULTS[C4_ID] and (weapon.backpack_fed or pack_kind == 'c4')
+            and (belt or not has_mags)
+        local linked = weapon.capacity == BELT_BP_DEFAULTS[C4_ID]
+            and (belt or (weapon.backpack_fed == true and not has_mags))
+            and (weapon.backpack_fed or pack_kind == 'c4')
         local remote_shape = weapon.ammo_type ~= 'heat' and not weapon.heat and (single or linked)
         WM.budget, WM.tests, WM.pending = 128, 512, false
         WM.direct_pending = type(WM.G.game_object_type) == 'function' and not WM.direct_done
         local found, matches, typed, valid, owned = nil, 0, 0, 0, 0
         local held, held_count = nil, 0
+        local support_found, support_matches, remote_held_any = nil, 0, false
         local normal_support = slot == 3 and not belt
         local sole_remote
         for _, id in ipairs(ids) do
@@ -1131,21 +1137,27 @@ function M.new()
             local stored_remote = not belt and WM.belt_remote and WM.belt_remote.id == id
                 and WM.belt_remote.entity ~= entity
             if entry and not stored_remote and (not belt_remote or remote_type)
+                and (entry.id ~= C4_ID or belt or remote_shape)
                 and (entry.id ~= SILO_ID or silo_shape(weapon))
                 and (belt or not WM_SLOTS[entry.id] or WM_SLOTS[entry.id] == slot) then
                 typed = typed + 1
                 if wm_valid(entry, now) then
                     valid = valid + 1
-                    if wm_local_weapon(session, id, entry, peer, slot, equipped) then
+                    local eligible = wm_local_weapon(session, id, entry, peer, slot, equipped)
+                    local is_held = eligible and slot == 3 and wm_read_held(session, id, entry)
+                    if eligible and not (normal_support and remote_type and is_held == false) then
                         owned = owned + 1
                         local detonator = entry.id == SILO_ID or (entry.id == C4_ID and remote_shape)
                         if detonator and not belt then sole_remote = { id = id, t = entry, peer = peer, entity = entity } end
                         if (detonator and belt) or (entry.id ~= SILO_ID and ammo_matches(session, id, entry, weapon, belt, equipped)) then
                             matches = matches + 1
                             found = { id = id, t = entry, peer = peer, entity = entity }
-                            if remote_type then normal_support = false end
-                            if normal_support and wm_read_held(session, id, entry) == true then
+                            if is_held == true then
                                 held, held_count = found, held_count + 1
+                                if remote_type then remote_held_any = true end
+                            end
+                            if slot == 3 and not remote_type then
+                                support_found, support_matches = found, support_matches + 1
                             end
                         end
                     end
@@ -1153,8 +1165,10 @@ function M.new()
             end
         end
         if WM.direct_pending and WM.budget > 0 then WM.direct_done = true end
-        if normal_support and held_count == 1 then
+        if matches > 1 and slot == 3 and held_count == 1 then
             found, matches = held, 1
+        elseif matches > 1 and normal_support and support_matches == 1 and not remote_held_any then
+            found, matches = support_found, 1
         end
         if watching and (WM.pending or not normal_support or held_count ~= 1 or found.id == bound.id) then
             if not WM.pending then WM.retry_at = WM.retry_at or now + 5 end

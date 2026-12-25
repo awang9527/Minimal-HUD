@@ -1,11 +1,11 @@
 {
-  "Name": "简约战术HUD v3.0.5 (Minimal Tactical HUD)",
+  "Name": "简约战术HUD v3.0.6 (Minimal Tactical HUD)",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 43,
-  "Description": "简约战术 HUD v3.0.5 · Data Hub 入场错峰与四档稳帧护航，3D 颜色池与距离自适应细节。 | Minimal Tactical HUD v3.0.5 · Data Hub entry stagger and four-level stability guard, pooled 3D colors and distance-adaptive LOD.",
+  "Version": 44,
+  "Description": "简约战术 HUD v3.0.6 · 修复同时携带 C4 遥控器或单兵发射井时支援武器射击模式消失的问题。 | Minimal Tactical HUD v3.0.6 · Restores support weapon firing modes when carrying the C4 detonator or Solo Silo.",
   "Options": [
     {
-      "Name": "简约战术HUD v3.0.5 (Minimal Tactical HUD)",
+      "Name": "简约战术HUD v3.0.6 (Minimal Tactical HUD)",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

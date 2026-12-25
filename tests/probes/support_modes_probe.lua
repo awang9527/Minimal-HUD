@@ -105,6 +105,96 @@ for _, row in ipairs({{'b2bfd847','mode_heat','破甲','mode_he','高爆'},
     launcher.ozvglfc = 84
     expect(row[1],row[4],row[5])
 end
+local function add_remote(tid, rounds, held)
+    local record = {name=assert(names[tid]),g5g7b9d='aa',n5jmvf=0,dvpupm=32767,
+                    jkcsuw=held,ip47m3=rounds,q6nx6da=0,ozvglfc=80}
+    objects[serial+1] = record
+    return record
+end
+if not names['a88284b9'] then
+    names['a88284b9'] = 'kajsf1e'
+    schemas.kajsf1e = {fields={
+        {id='3132608f'}, {id='49c250a6'}, {id='31f86165'}, {id='3ccffa7f'},
+        {id='788b9753'}, {id='c3a3f66c'}, {id='a74ef0d5'}, {id='04ec5b95'},
+        {id='e525fa9c'}, {id='4a893e74'}, {id='4cbcc2a2'}
+    }}
+end
+local function shield()
+    local gun = draw('a88284b9',1,3,3)
+    player.weapon.mags, player.weapon.mags_max = 7, 12
+    gun.ozvglfc = 80
+    return gun
+end
+local function belt_draw(slot, entity)
+    player.weapon = {slot=slot,entity=entity,rounds=1,capacity=1,held=true}
+    player.loadout = {[slot]=player.weapon}
+end
+for _, rounds in ipairs({3,2}) do
+    local gun = shield()
+    add_remote('6b2c3bed',rounds,true)
+    expect('DI-2 before C4 '..rounds,'mode_guided','制导',nil,1)
+    assert(not reader.get_wm().belt_remote and reader.get_wm().bound.selector == 'options')
+    gun.ozvglfc = 84
+    expect('DI-2 live switch','mode_unguided','无制导')
+end
+for _, row in ipairs({{'b2bfd847','mode_heat','破甲'},{'8a3c6fee','mode_flak','高射炮弹'}}) do
+    local gun = draw(row[1],1,1,1,true)
+    gun.ozvglfc = 80
+    add_remote('6b2c3bed',1,false)
+    expect(row[1]..' stowed C4',row[2],row[3],nil,1)
+    assert(not reader.get_wm().belt_remote)
+    gun = draw(row[1],1,1,1,true)
+    gun.ozvglfc, gun.jkcsuw = 80, nil
+    add_remote('6b2c3bed',1,nil)
+    expect(row[1]..' unknown held flags',row[2],row[3],nil,1)
+    gun = draw(row[1],1,1,1,true)
+    gun.ozvglfc = 80
+    add_remote('6b2c3bed',1,nil)
+    expect(row[1]..' held after unknown C4',row[2],row[3],nil,1)
+end
+for _, tid in ipairs({'6b2c3bed','913cc553'}) do
+    draw('a88284b9',1,1,nil)
+    player.weapon.mags_max = 12
+    objects = {}
+    add_remote(tid,1,true)
+    expect('partial magazine cannot bind '..tid,nil,'—',nil,16)
+end
+draw('b2bfd847',1,1,1,true)
+objects = {}
+add_remote('6b2c3bed',1,false)
+expect('stowed C4 cannot bind before launcher arrives',nil,'—',nil,16)
+local gun = shield()
+local support = player.weapon
+local detonator = add_remote('6b2c3bed',3,false)
+expect('DI-2 before belt','mode_guided','制导',nil,1)
+for _, slot in ipairs({'slot_1c','slot_20'}) do
+    gun.jkcsuw, detonator.jkcsuw, detonator.ozvglfc = false, true, 80
+    belt_draw(slot,81004)
+    expect(slot..' deploy','mode_deploy','部署',nil,1)
+    local learned = reader.get_wm().belt_remote
+    assert(learned.id == serial+1 and learned.entity == 81004 and learned.tid == '6b2c3bed')
+    detonator.ozvglfc = 336
+    expect(slot..' detonate','mode_detonate','引爆')
+    gun.jkcsuw, detonator.jkcsuw, gun.ozvglfc = true, false, 84
+    player.weapon, player.loadout = support, {support=support}
+    expect(slot..' back to DI-2','mode_unguided','无制导',nil,1)
+end
+gun = shield()
+local silo = add_remote('913cc553',1,false)
+expect('DI-2 with Silo','mode_guided','制导',nil,1)
+assert(not reader.get_wm().belt_remote)
+gun.ozvglfc = 84
+expect('DI-2 switch with Silo','mode_unguided','无制导')
+gun.jkcsuw, silo.jkcsuw = false, true
+belt_draw('slot_20',81005)
+expect('draw Silo','solo_silo','导弹井发射器',nil,1)
+assert(reader.get_wm().belt_remote.tid == '913cc553')
+objects = {}
+objects[serial] = add_remote('6b2c3bed',1,nil)
+add_remote('6b2c3bed',1,nil)
+belt_draw('slot_1c',81006)
+expect('two C4 without held flags',nil,'—',nil,16)
+assert(reader.get_wm().reason == 'ambiguous' and not reader.get_wm().belt_remote)
 local function pair(first_held, second_held)
     local first = draw('8a3c6fee',1,1,1,true)
     local second = draw('8a3c6fee',1,1,1,true)
@@ -118,6 +208,12 @@ for _, held in ipairs({false,true}) do
     expect('ambiguous launchers',nil,'—',nil,16)
     assert(reader.get_wm().reason == 'ambiguous')
 end
+pair(true,false)
+add_remote('6b2c3bed',1,nil)
+expect('unique held launcher after C4','mode_flak','高射炮弹',nil,1)
+pair(nil,nil)
+expect('identical launchers without held flags',nil,'—',nil,16)
+assert(reader.get_wm().reason == 'ambiguous')
 local first, second = pair(false,true)
 second.g5g7b9d = 'bb'
 expect('foreign held candidate rejected','mode_flak','高射炮弹',nil,16)
@@ -170,4 +266,4 @@ legacy.v7xdy8 = 450
 expect('legacy heavy MG','mode_rof_low','450 RPM',nil,1)
 assert(remote == 0 and #errors == 0)
 mission.in_mission=false;frames(1);shutdown()
-return checks..' support mode checks: RPM + AC-8 ammo + launcher binding and recovery + switch PASS'
+return checks..' support mode checks: RPM + AC-8 ammo + launcher binding and recovery + DI-2/C4/Silo coexistence PASS'
