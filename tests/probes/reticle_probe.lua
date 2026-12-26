@@ -68,12 +68,16 @@ local function ring(px,py)
     local image=assert(panel.images.ui_ret_ring)
     assert(image.cx==px and image.cy==py,'ring at '..image.cx..','..image.cy)
 end
+hidden()
+aim.aiming=true;frames(1)
 shown()
-assert(not aim.aiming and panel.rects==0 and panel.triangles==4)
+assert(panel.rects==0 and panel.triangles==4)
 ring(984,560)
 assert(panel.images.ui_ret_ring.alpha==math.floor(panel.images.ui_ret_dot.alpha*0.58+0.5))
 local count=panel.draws
 frames(3);assert(panel.draws==count)
+aim.frozen=true;frames(1);hidden()
+aim.frozen=false;frames(1);shown()
 local vertices={}
 local triangle=panel.triangle
 function panel:triangle(...)
@@ -105,9 +109,9 @@ local function wings(base_gap,diameter)
     end
     assert(panel.images.ui_ret_dot.width==13.8 and panel.images.ui_ret_ring.width==diameter)
 end
-wings(24,20.4)
-aim.aiming=true
-frames(1);shown();ring(984,560);wings(21,18.6)
+wings(21,18.6)
+set('ret_show',1);aim.aiming=false;frames(1);shown();ring(984,560);wings(24,20.4)
+aim.aiming=true;frames(1);shown();ring(984,560);wings(21,18.6)
 for style=1,4 do
     set('ret_sty',style);frames(1);shown()
     assert(panel.rects==(style==2 and 4 or 0) and panel.triangles==(style==1 and 4 or 0))
@@ -141,7 +145,8 @@ local function step()
     mission.now=mission.now+0.05
     reticle.step(mission.now,mission,player,aim,state,nil,options)
 end
-step();shown();fov=0.37;step();hidden();fov=1.15;step();step();step();shown()
+aim.aiming=false;step();hidden()
+aim.aiming=true;step();shown();fov=0.37;step();hidden();fov=1.15;step();step();step();shown()
 for _,tid in ipairs({'b697955d','a4eff4fa','30294946'}) do
     reticle.reset();state.tid=tid;step();shown()
 end
@@ -153,6 +158,8 @@ for _,enabled in ipairs({false,true}) do
         if enabled then shown() else hidden() end
     end
 end
+options.show_mode=1
+aim.aiming=false
 state.tid='b697955d'
 options.include_marksman=false
 options.world=world

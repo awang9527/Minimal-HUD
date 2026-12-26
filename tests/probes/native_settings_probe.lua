@@ -64,12 +64,16 @@ for key in pairs(options) do assert(type(settings[key]) == 'function', key) end
 for _, key in ipairs({'ret_on','cmp_on','bl_on','tether_on','tgt_on','pickup_on','fld_on','veh_on','mech_on','enabled'}) do
     set(key, false); set(key, true)
 end
+assert(options[prefix..'ret_show'].default == 2)
 MDL.panel.visible = false
 mission.in_mission = true
 frames(65)
+assert(not layers[63].images.ui_ret_dot, 'native reticle hidden in hipfire by default')
+aim.aiming = true; frames(2)
 assert(layers[63].images.ui_ret_dot, 'native reticle switch on')
 set('ret_on', false); frames(2)
 assert(not layers[63].images.ui_ret_dot, 'native reticle switch off')
+aim.aiming = false
 MDL.panel.visible = true
 frames(6)
 assert(total == 119 and writes == 0 and obsolete == 0 and #errors == 0)

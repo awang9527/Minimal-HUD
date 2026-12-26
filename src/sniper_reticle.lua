@@ -349,8 +349,8 @@ function M.new()
             clear(cv_sh, cv_ui); return
         end
 
-        local aiming = (type(aim) == 'table' and (aim.aiming == true or aim.frozen == true)) or false
-        local show_mode = math.floor(tonumber(opts.show_mode) or 1)
+        local aiming = (type(aim) == 'table' and aim.aiming == true and aim.frozen ~= true) or false
+        local show_mode = math.floor(tonumber(opts.show_mode) or 2)
         if (show_mode == 2 and not aiming) or (show_mode == 3 and aiming) then
             clear(cv_sh, cv_ui); return
         end

@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.2'
+local VERSION = 'minimal_hud v3.1.3'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -141,7 +141,7 @@ local CFG = {
     -- Sniper Third-Person / Hipfire In-Game Reticle (v2.5)
     ret_on = true,
     ret_marksman = false,
-    ret_show_mode = 1,    -- 1=3rd Person Always (Hipfire+Aim), 2=Aim Only, 3=Hipfire Only
+    ret_show_mode = 2,    -- 1=3rd Person Always (Hipfire+Aim), 2=Right-Click Aim Only (Default), 3=Hipfire Only
     ret_pos_mode = 1,
     ret_style = 1,
     ret_color = 1,        -- 1=Sync Game Setting, 2=HD2 Cream, 3=Ice White, 4=Green, 5=Turquoise, 6=Yellow, 7=Red
@@ -640,13 +640,13 @@ local function register_reticle_options(reg, toggle, slider, P_RET, T)
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
         label = T('准心显示时机', 'Reticle Display Timing'),
         choices = {
-            T('第三人称全时段 (腰射 + 肩射, 默认)', '3rd Person Always (Hipfire + Shoulder Aim, Default)'),
-            T('仅第三人称肩射时 (按住右键)', '3rd Person Shoulder Aim Only'),
+            T('第三人称全时段 (腰射 + 肩射)', '3rd Person Always (Hipfire + Shoulder Aim)'),
+            T('仅第三人称右键瞄准时 (默认)', '3rd Person Right-Click Aim Only (Default)'),
             T('仅未开瞄腰射时', 'Un-Aimed Hipfire Only'),
         },
-        default = 1,
+        default = 2,
         description = T('控制准心在第三人称未举枪腰射与肩射举枪时的显示时机。', 'Control whether the reticle shows during hipfire, 3rd-person aim, or both.'),
-    }, function(v) CFG.ret_show_mode = clamp(math.floor(tonumber(v) or 1), 1, 3) end)
+    }, function(v) CFG.ret_show_mode = clamp(math.floor(tonumber(v) or 2), 1, 3) end)
 
     reg('ret_pos', {
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
