@@ -87,7 +87,8 @@ for choice = 2, 4 do
     expect('fade_on ads_dim_on', choice == 4)
     expect('fade_hold_sg', false)
     expect('only_lo_sg', choice ~= 4)
-    expect('ret_dmr pickup_on bl_on', choice == 4)
+    expect('ret_dmr', false)
+    expect('pickup_on bl_on', choice == 4)
     expect('bp_boost mech_on mech_parts_on veh_on veh_fuel_on veh_seats_on veh_ammo_on tether_on tgt_on fld_on cmp_on', choice ~= 2)
     if choice ~= 2 then
         expect('tgt_t2 tgt_t3 tgt_t4 tgt_marks tgt_zones cmp_main cmp_side cmp_bases cmp_pins cmp_team_pins fld_sentry fld_veh fld_turret', true)

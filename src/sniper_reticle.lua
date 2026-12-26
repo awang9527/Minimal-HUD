@@ -1,4 +1,3 @@
--- Minimal Tactical HUD v2.5 - Native-Style In-Game Third-Person / Hipfire Sniper Reticle
 local M = {}
 
 local function finite(v)
@@ -16,7 +15,6 @@ local SNIPER_TIDS = {
     ['b697955d'] = 'APW-1 Anti-Materiel Rifle',
     ['a4eff4fa'] = 'AMW-20 Apex',
     ['30294946'] = 'R-40 Sightliner',
-    ['6cc38f79'] = 'PLAS-39 Accelerator Rifle',
 }
 
 -- Optional extension: marksman & precision rifles lacking hipfire crosshairs under Dynamic visibility
@@ -29,7 +27,7 @@ local MARKSMAN_TIDS = {
     ['c0e5aa7f'] = 'R-2 Amendment',
     ['fc1ece86'] = 'R-2124 Constitution',
     ['f18d75e5'] = 'R-6 Deadeye',
-    ['15ae0889'] = 'R-36 Eruptor',
+    ['6cc38f79'] = 'PLAS-39 Accelerator Rifle',
 }
 
 -- HD2 native user_settings.config reticle_color indices + Minimal HUD custom presets
@@ -84,6 +82,7 @@ function M.new()
         ent_tid = {},
         last_key = nil,
         dirty = false,
+        prev_t = 0, drag_x = 0, drag_y = 0,
         cv_sh = nil,
         cv_ui = nil,
         -- First-person & scope detection state
@@ -105,6 +104,8 @@ function M.new()
             ST.dirty = false
         end
         ST.last_key = nil
+        ST.prev_yaw, ST.prev_pitch, ST.prev_t = nil, nil, 0
+        ST.drag_x, ST.drag_y = 0, 0
     end
 
     local function reset()
@@ -219,6 +220,57 @@ function M.new()
         return math.floor(v * 2 + 0.5) * 0.5
     end
 
+    local function onscreen(px, py, scr, cx0, cy0)
+        return finite(px) and finite(py) and math.abs(px - cx0) <= scr.w * 0.35
+            and math.abs(py - cy0) <= scr.h * 0.35
+    end
+
+    local function wrapped(delta)
+        return (delta + math.pi) % (2 * math.pi) - math.pi
+    end
+
+    local function resolve_sway(now, m, aim, scr, gscale, cx0, cy0, rsc, opts)
+        local dt = clamp(tonumber(opts.dt) or (ST.prev_t > 0 and now - ST.prev_t or 0.016), 0, 0.1)
+        ST.prev_t = now
+        local decay = math.exp(-dt / 0.085)
+        local active = type(aim) == 'table' and aim.frozen ~= true
+        local screen = active and aim.screen
+        local px, py = cx0, cy0
+        if type(screen) == 'table' and finite(screen.x) and finite(screen.y)
+           and (screen.depth == nil or (finite(screen.depth) and screen.depth > 0)) then
+            local ax, ay = screen.x / gscale, screen.y / gscale
+            if onscreen(ax, ay, scr, cx0, cy0) then px, py = ax, ay end
+        end
+        local point = active and (aim.target or aim.impact)
+        if (px-cx0)^2 + (py-cy0)^2 < 0.25 and type(point) == 'table'
+           and finite(point.x) and finite(point.y) and finite(point.z) and type(opts.project_world) == 'function' then
+            local ok, ax, ay = pcall(opts.project_world, now, m.epoch, opts.world, scr, aim, point.x, point.y, point.z)
+            if ok and onscreen(ax, ay, scr, cx0, cy0) then px, py = ax, ay end
+        end
+        px, py = snap(px), snap(py)
+        local live = math.abs(px - cx0) > 0.5 or math.abs(py - cy0) > 0.5
+        local forward = active and aim.forward
+        local yaw, pitch
+        if type(forward) == 'table' and finite(forward.x) and finite(forward.y) and finite(forward.z) then
+            local hl = math.sqrt(forward.x^2 + forward.y^2)
+            if hl >= 0.05 then
+                yaw, pitch = math.atan2(forward.x, forward.y), math.atan2(forward.z, hl)
+            end
+        end
+        local dx, dy = ST.drag_x * decay, ST.drag_y * decay
+        if not live and yaw and ST.prev_yaw then
+            dx = dx + wrapped(ST.prev_yaw - yaw) * 340 * rsc
+            dy = dy + wrapped(pitch - ST.prev_pitch) * 340 * rsc
+        end
+        ST.prev_yaw, ST.prev_pitch = yaw, pitch
+        local limit = 52 * rsc
+        ST.drag_x = math.abs(dx) < 0.15 and 0 or clamp(dx, -limit, limit)
+        ST.drag_y = math.abs(dy) < 0.15 and 0 or clamp(dy, -limit, limit)
+        if not active then return cx0, cy0 end
+        if live then return px, py end
+        return snap(px + ST.drag_x), snap(py + ST.drag_y)
+    end
+
     local function draw_bar_pair(cv_sh, cv_ui, x1, y1, w, h, fg, bg, outline)
         if outline and cv_sh then
             cv_sh:rect(x1 - 1, y1 - 1, w + 2, h + 2, bg)
@@ -228,8 +280,7 @@ function M.new()
 
     local function draw_dot(cv_sh, cv_ui, x, y, sz, fg_opt, bg_opt, outline)
         if outline and cv_sh then
-            local bsz = sz * 1.35
-            cv_sh:image('mods/minimal_hud/img/ui_ret_dot_bg', x - bsz * 0.5, y - bsz * 0.5, bsz, bsz, bg_opt)
+            cv_sh:image('mods/minimal_hud/img/ui_ret_dot_bg', x - sz * 0.5, y - sz * 0.5, sz, sz, bg_opt)
         end
         cv_ui:image('mods/minimal_hud/img/ui_ret_dot', x - sz * 0.5, y - sz * 0.5, sz, sz, fg_opt)
     end
@@ -247,6 +298,21 @@ function M.new()
         draw_bar_pair(cv_sh, cv_ui, x + gap,       y - hth, len, th, fg, bg, outline)
         draw_bar_pair(cv_sh, cv_ui, x - hth, y - gap - len, th, len, fg, bg, outline)
         draw_bar_pair(cv_sh, cv_ui, x - hth, y + gap,       th, len, fg, bg, outline)
+    end
+
+    local function wing_pair(cv, cx, cy, gap, len, hth, hs, color)
+        local top, bottom = cy - hth, cy + hth
+        local left, right = cx - gap, cx + gap
+        cv:triangle(left-len-hs, top, left-hs, top, left+hs, bottom, color)
+        cv:triangle(left-len-hs, top, left+hs, bottom, left-len+hs, bottom, color)
+        cv:triangle(right+hs, top, right+len+hs, top, right+len-hs, bottom, color)
+        cv:triangle(right+hs, top, right+len-hs, bottom, right-hs, bottom, color)
+    end
+
+    local function draw_slanted_wings(cv_sh, cv_ui, cx, cy, gap, len, th, slant, fg, bg, outline)
+        local hth, hs = th * 0.5, slant * 0.5
+        if outline then wing_pair(cv_sh, cx, cy, gap - 1.1, len + 2.2, hth + 1.1, hs, bg) end
+        wing_pair(cv_ui, cx, cy, gap, len, hth, hs, fg)
     end
 
     local function step(now, m, me, aim, ws, held_sg, opts)
@@ -298,30 +364,14 @@ function M.new()
         local gscale = (scr.scale and scr.scale > 0) and scr.scale or 1
         local cx0, cy0 = snap(sw * 0.5), snap(sh * 0.5)
 
-        -- Resolve live muzzle-sway coordinate from HD2Data aim.screen when shoulder-aiming
-        local sway_x, sway_y = cx0, cy0
-        local has_sway = false
-        local ascr = type(aim) == 'table' and aim.screen or nil
-        if aiming and type(ascr) == 'table' and finite(ascr.x) and finite(ascr.y)
-           and (ascr.depth == nil or ascr.depth > 0) then
-            local ax, ay = snap(ascr.x / gscale), snap(ascr.y / gscale)
-            if math.abs(ax - cx0) <= sw * 0.28 and math.abs(ay - cy0) <= sh * 0.28 then
-                sway_x, sway_y = ax, ay
-                has_sway = true
-            end
-        end
-
+        local rsc = (tonumber(opts.sc) or 1.0) * clamp((tonumber(opts.size_pct) or 100) * 0.01, 0.65, 1.80)
+        local sway_x, sway_y = resolve_sway(now, m, aim, scr, gscale, cx0, cy0, rsc, opts)
         local pos_mode = math.floor(tonumber(opts.pos_mode) or 1)
         local main_x, main_y = cx0, cy0
-        local ring_x, ring_y = cx0, cy0
-        if pos_mode == 1 and has_sway then
-            ring_x, ring_y = sway_x, sway_y
-        elseif pos_mode == 3 and has_sway then
-            main_x, main_y = sway_x, sway_y
-            ring_x, ring_y = sway_x, sway_y
-        end
-
-        local rsc = (tonumber(opts.sc) or 1.0) * clamp((tonumber(opts.size_pct) or 100) * 0.01, 0.65, 1.80)
+        local ring_x, ring_y = sway_x, sway_y
+        if pos_mode == 2 then ring_x, ring_y = cx0, cy0 end
+        if pos_mode == 3 then main_x, main_y = sway_x, sway_y end
+        local sway_dist = math.sqrt((ring_x - main_x)^2 + (ring_y - main_y)^2)
         local base_a = clamp(math.floor((tonumber(opts.alpha_pct) or 92) * 2.55 + 0.5), 40, 255)
         local reloading = (type(ws) == 'table' and ws.arc_mode == 'reload')
         local a = reloading and math.max(55, math.floor(base_a * 0.52 + 0.5))
@@ -329,8 +379,9 @@ function M.new()
 
         local style = math.floor(tonumber(opts.style) or 1)
         local r, g, b, outline = resolve_colors(opts)
-        local key = string.format('%.1f:%.1f|%.1f:%.1f|%.2f|%d|%d|%d|%d|%d|%d',
-            main_x, main_y, ring_x, ring_y, rsc, style,
+        if style == 4 then ring_x, ring_y, sway_dist = main_x, main_y, 0 end
+        local key = string.format('%.1f:%.1f|%.1f:%.1f|%.2f|%.2f|%d|%d|%d|%d|%d|%d',
+            main_x, main_y, ring_x, ring_y, sway_dist, rsc, style,
             aiming and 1 or 0, outline and 1 or 0, r * 65536 + g * 256 + b, a, pos_mode)
         if ST.last_key == key and ST.dirty then return end
         ST.dirty = true
@@ -339,29 +390,30 @@ function M.new()
         local bg = { 6, 8, 12, math.floor(a * 0.68 + 0.5) }
         local fg_opt = { color = fg }
         local bg_opt = { color = bg }
-        local fg_ring_opt = { color = { r, g, b, aiming and a or math.floor(a * 0.72 + 0.5) } }
+        local ring_alpha = style == 1 and math.floor(a * 0.58 + 0.5) or (aiming and a or math.floor(a * 0.72 + 0.5))
+        local fg_ring_opt = { color = { r, g, b, ring_alpha } }
 
-        local dot_sz = math.max(4.5, 5.8 * rsc)
-        local ring_sz = (aiming and 17.5 or 21.0) * rsc
+        local dot_sz = style == 1 and math.max(10.0, 13.8 * rsc) or math.max(4.5, 5.8 * rsc)
         local cross_th = math.max(1.2, 1.55 * rsc)
 
         cv_sh:begin()
         cv_ui:begin()
         if style == 1 then
+            local ring_sz = (aiming and 18.6 or 20.4) * rsc
+            local gap = (aiming and 21.0 or 24.0) * rsc + clamp(sway_dist * 0.14, 0, 8.0 * rsc)
+            draw_slanted_wings(cv_sh, cv_ui, main_x, main_y, gap, 16 * rsc, math.max(1.8, 2.4 * rsc), 1.8 * rsc, fg, bg, outline)
             draw_dot(cv_sh, cv_ui, main_x, main_y, dot_sz, fg_opt, bg_opt, outline)
             draw_ring(cv_sh, cv_ui, ring_x, ring_y, ring_sz, fg_ring_opt, bg_opt, outline)
-            local gap = (aiming and 7.8 or 9.6) * rsc
-            local len = (aiming and 5.4 or 4.8) * rsc
-            draw_cross_arms(cv_sh, cv_ui, main_x, main_y, gap, len, cross_th, fg, bg, outline)
         elseif style == 2 then
             draw_dot(cv_sh, cv_ui, main_x, main_y, dot_sz * 0.92, fg_opt, bg_opt, outline)
             local gap = (aiming and 3.8 or 6.2) * rsc
             local len = (aiming and 6.8 or 6.0) * rsc
             draw_cross_arms(cv_sh, cv_ui, main_x, main_y, gap, len, cross_th, fg, bg, outline)
-            if pos_mode == 1 and has_sway and (math.abs(ring_x - main_x) > 1.5 or math.abs(ring_y - main_y) > 1.5) then
+            if sway_dist > 1.5 then
                 draw_ring(cv_sh, cv_ui, ring_x, ring_y, 13.5 * rsc, fg_ring_opt, bg_opt, outline)
             end
         elseif style == 3 then
+            local ring_sz = (aiming and 17.5 or 21.0) * rsc
             draw_dot(cv_sh, cv_ui, main_x, main_y, dot_sz, fg_opt, bg_opt, outline)
             draw_ring(cv_sh, cv_ui, ring_x, ring_y, ring_sz * 0.92, fg_ring_opt, bg_opt, outline)
         else

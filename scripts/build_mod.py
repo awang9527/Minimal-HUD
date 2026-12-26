@@ -149,17 +149,23 @@ def extract_reference_icons() -> int:
     return extracted
 
 
-def generate_custom_ui_icons() -> int:
+def generate_custom_ui_icons(generated=None) -> int:
     """Generate crisp white anti-aliased custom UI icons matching the minimalist tactical aesthetic."""
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     W_FILL = (255, 255, 255, 255)
     W_SOFT = (255, 255, 255, 232)
     CLR = (0, 0, 0, 0)
 
+    def store(image: Image.Image, name: str) -> None:
+        if generated is None:
+            image.save(IMG_DIR / name)
+        else:
+            generated[IMG_DIR / name] = image
+
     def save_icon(im: Image.Image, name: str, rot: float = 0.0) -> None:
         if rot:
             im = im.rotate(rot, resample=Image.BICUBIC, expand=False)
-        im.resize((64, 64), Image.LANCZOS).save(IMG_DIR / name)
+        store(im.resize((64, 64), Image.LANCZOS), name)
 
     # 1) ui_mag.png — Tilted curved tactical rifle box magazine
     im = Image.new('RGBA', (256, 256), CLR)
@@ -328,13 +334,13 @@ def generate_custom_ui_icons() -> int:
     # 18) ui_ret_ring.png & 19) ui_ret_ring_bg.png
     im = Image.new('RGBA', (512, 512), CLR)
     d = ImageDraw.Draw(im)
-    d.ellipse([56, 56, 456, 456], outline=W_FILL, width=22)
-    im.resize((128, 128), Image.LANCZOS).save(IMG_DIR / 'ui_ret_ring.png')
+    d.ellipse([56, 56, 456, 456], outline=W_FILL, width=34)
+    store(im.resize((128, 128), Image.LANCZOS), 'ui_ret_ring.png')
 
     im = Image.new('RGBA', (512, 512), CLR)
     d = ImageDraw.Draw(im)
-    d.ellipse([44, 44, 468, 468], outline=(255, 255, 255, 200), width=46)
-    im.resize((128, 128), Image.LANCZOS).save(IMG_DIR / 'ui_ret_ring_bg.png')
+    d.ellipse([44, 44, 468, 468], outline=(255, 255, 255, 200), width=58)
+    store(im.resize((128, 128), Image.LANCZOS), 'ui_ret_ring_bg.png')
 
     globe = Image.open(IMG_DIR / 'orbital_precision_strike.png').convert('RGBA')
     globe = globe.crop((0, 32, 64, 64))
@@ -355,7 +361,7 @@ def generate_custom_ui_icons() -> int:
                 pen.line([(start, 54), (start+26, 78), (start, 101)], fill=CLR, width=15, joint='curve')
         emblem = emblem.resize((64, 64), Image.LANCZOS)
         emblem.paste(globe, (0, 32))
-        emblem.save(IMG_DIR / f'{name}.png')
+        store(emblem, f'{name}.png')
 
     artillery = Image.new('RGBA', (256, 256), CLR)
     pen = ImageDraw.Draw(artillery)
@@ -468,14 +474,15 @@ def pack_decal_textures(rows: list, packed_decals: set) -> int:
     return len(decal_pngs)
 
 
-def build_pack() -> None:
-    pngs = sorted(IMG_DIR.glob('*.png'))
+def build_pack(generated=None) -> None:
+    generated = generated or {}
+    pngs = sorted(set(IMG_DIR.glob('*.png')).union(generated))
     if not pngs:
         raise SystemExit(f'No PNG files found in {IMG_DIR}; run without --pack-only first.')
 
     rows, packed_slugs = [], set()
     for path in pngs:
-        image = Image.open(path).convert('RGBA')
+        image = generated[path] if path in generated else Image.open(path).convert('RGBA')
         pack_rgba_image(rows, packed_slugs, path.stem, image)
         if is_stratagem_icon(path.stem):
             im64 = image if image.size == (64, 64) else image.resize((64, 64), Image.LANCZOS)
@@ -597,15 +604,16 @@ def main() -> int:
     ap.add_argument('--zip-path', type=pathlib.Path, default=default_zip, help='Custom output ZIP path')
     args = ap.parse_args()
 
+    generated = {} if args.pack_only and not args.extract_only else None
     if not args.pack_only:
         n_ext = extract_reference_icons()
         n_cus = generate_custom_ui_icons()
         print(f'Assets ready: {n_ext} extracted + {n_cus} custom UI icons in {IMG_DIR}')
     else:
-        n_cus = generate_custom_ui_icons()
-        print(f'Refreshed {n_cus} custom UI icons in {IMG_DIR}')
+        n_cus = generate_custom_ui_icons(generated)
+        print(f'Generated {n_cus} custom UI icons')
     if not args.extract_only:
-        build_pack()
+        build_pack(generated)
         if args.zip:
             build_zip(args.zip_path)
     return 0

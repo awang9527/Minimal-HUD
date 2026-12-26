@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.1'
+local VERSION = 'minimal_hud v3.1.2'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -142,8 +142,8 @@ local CFG = {
     ret_on = true,
     ret_marksman = false,
     ret_show_mode = 1,    -- 1=3rd Person Always (Hipfire+Aim), 2=Aim Only, 3=Hipfire Only
-    ret_pos_mode = 1,     -- 1=Dual (Center + Muzzle Sway Ring), 2=Center Fixed, 3=Follow aim.screen
-    ret_style = 1,        -- 1=Native Ring+Cross, 2=Classic Cross, 3=Minimal Dot+Ring, 4=Dot Only
+    ret_pos_mode = 1,
+    ret_style = 1,
     ret_color = 1,        -- 1=Sync Game Setting, 2=HD2 Cream, 3=Ice White, 4=Green, 5=Turquoise, 6=Yellow, 7=Red
     ret_outline = 1,      -- 1=Sync Game Setting, 2=Force On, 3=Force Off
     ret_scale = 100,
@@ -626,14 +626,14 @@ local function register_compass_options(reg, toggle, slider, P_CMP, T)
 end
 
 local function register_reticle_options(reg, toggle, slider, P_RET, T)
-    toggle('ret_on', P_RET, '启用狙击武器游戏内腰射/第三人称准心', 'Enable Sniper Third-Person / Hipfire Reticle', true,
-        '总开关：为第三人称/腰射阶段无原生准心的狙击类武器（APW-1 反器材步枪、AMW-20 巅峰、R-40 瞄准线、PLAS-39 加速步枪）渲染游戏内原生风格准心，开镜后自动隐藏。',
-        'Master switch: draws a crisp native-style third-person/hipfire reticle for sniper rifles that omit one (APW-1, AMW-20, R-40, PLAS-39), auto-hiding in scoped first-person view.',
+    toggle('ret_on', P_RET, '启用狙击步枪腰射与肩射准心', 'Enable Sniper Hipfire and Shoulder-Aim Reticle', true,
+        '默认仅为没有第三人称准心的 APW-1、AMW-20 和 R-40 显示原生风格双翼、圆点和枪口摆动圆环。',
+        'By default, only the APW-1, AMW-20 and R-40 get native-style wings, a center dot and a moving barrel-sway circle.',
         function(v) CFG.ret_on = v end)
 
-    toggle('ret_dmr', P_RET, '扩展至精确射手步枪 (R-72 / R-63CS / R-63 等)', 'Extend to Marksman Rifles (R-72 / R-63CS / R-2 / R-6)', false,
-        '开启后也将 R-72 审查者、R-63CS、R-63、R-2、R-2124、R-6、R-4、R/40-K 纳入准心显示范围（适合动态准星模式下补充腰射圆心）。',
-        'Also display the reticle for marksman/precision primaries (R-72, R-63CS, R-63, R-2, R-2124, R-6, R-4, R/40-K).',
+    toggle('ret_dmr', P_RET, '扩展至精确射手步枪和 PLAS-39', 'Include Marksman Rifles and PLAS-39', false,
+        '手动开启后也为 R-72、R-63CS、R-63、R-2、R-2124、R-6、R-4、R/40-K 和 PLAS-39 显示准心。所有预设均默认关闭。',
+        'Also show the reticle for R-72, R-63CS, R-63, R-2, R-2124, R-6, R-4, R/40-K and PLAS-39. Off in every preset.',
         function(v) CFG.ret_marksman = v end)
 
     reg('ret_show', {
@@ -650,21 +650,21 @@ local function register_reticle_options(reg, toggle, slider, P_RET, T)
 
     reg('ret_pos', {
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
-        label = T('准心位置与枪口摆动模式', 'Position & Weapon Sway Mode'),
+        label = T('腰射与肩射准心跟随模式', 'Hipfire and Shoulder-Aim Sway Mode'),
         choices = {
-            T('原生双准心 (中心十字 + 枪口摆动圆环, 默认)', 'Native Dual (Center Cross + Live Sway Ring, Default)'),
+            T('原生双准心 (固定双翼和圆点 + 摆动圆环, 默认)', 'Fixed Wings and Dot + Sway Circle (Default)'),
             T('仅屏幕中心固定', 'Fixed Screen Center Only'),
-            T('举枪时整体跟随枪口摆动 (aim.screen)', 'Follow Weapon Sway While Aiming'),
+            T('整体跟随枪口摆动', 'Entire Reticle Follows Barrel Sway'),
         },
         default = 1,
-        description = T('还原《绝地潜兵2》原生准心逻辑：外侧刻线固定屏幕中央，肩射时内部圆环随重型狙击人机工效摆动实时指示枪口指向。', 'Matches vanilla HD2 reticle behavior: outer ticks stay centered while the inner circle tracks live barrel sway (aim.screen) during shoulder aim.'),
+        description = T('腰射和肩射时均跟踪枪口指向。缺少实时数据时，根据镜头转动模拟枪口惯性。', 'Tracks barrel sway during hipfire and shoulder aim. Camera movement simulates barrel lag when live data is unavailable.'),
     }, function(v) CFG.ret_pos_mode = clamp(math.floor(tonumber(v) or 1), 1, 3) end)
 
     reg('ret_sty', {
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
         label = T('准心外观样式', 'Reticle Visual Style'),
         choices = {
-            T('游戏原生圆环 + 十字刻线 (默认)', 'Native Circle + Cross Ticks (Default)'),
+            T('游戏原生双翼 + 圆点 + 摆动圆环 (默认)', 'Native HD2 Wings + Dot + Sway Circle (Default)'),
             T('经典精准十字准星', 'Classic Precision Cross'),
             T('极简中心圆点 + 细圆环', 'Minimal Center Dot + Thin Circle'),
             T('极简单点', 'Center Dot Only'),
@@ -3021,6 +3021,8 @@ local function frame(dt)
                 ro.sc = sc
                 ro.world = ST.sc_live and ST.sc_world or nil
                 ro.get_fov = ST.sup and ST.sup.get_camera_fov or nil
+                ro.project_world = ST.sup and ST.sup.project_world or nil
+                ro.dt = dt
                 ro.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
                 ro.include_marksman = (CFG.ret_marksman == true)
                 ro.show_mode = CFG.ret_show_mode

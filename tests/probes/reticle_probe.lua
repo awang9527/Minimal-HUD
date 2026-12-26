@@ -62,18 +62,60 @@ local function shown()
 end
 local function hidden()
     assert(not next(panel.images) and panel.rects==0 and not next(layers[25].images),'unexpected reticle')
+    assert(panel.triangles==0 and layers[25].triangles==0 and layers[25].rects==0)
+end
+local function ring(px,py)
+    local image=assert(panel.images.ui_ret_ring)
+    assert(image.cx==px and image.cy==py,'ring at '..image.cx..','..image.cy)
 end
 shown()
-assert(panel.rects==4 and panel.images.ui_ret_ring.cx==960)
+assert(not aim.aiming and panel.rects==0 and panel.triangles==4)
+ring(984,560)
+assert(panel.images.ui_ret_ring.alpha==math.floor(panel.images.ui_ret_dot.alpha*0.58+0.5))
 local count=panel.draws
 frames(3);assert(panel.draws==count)
+local vertices={}
+local triangle=panel.triangle
+function panel:triangle(...)
+    triangle(self,...)
+    vertices[self.triangles]={...}
+end
+for _,canvas_layer in ipairs({panel,layers[25]}) do
+    local image=canvas_layer.image
+    function canvas_layer:image(name,left,top,width,height,style)
+        image(self,name,left,top,width,height,style)
+        self.images[name:match('[^/]+$')].width=width
+    end
+end
+set('ret_pos',2);frames(1);shown();ring(960,540)
+set('ret_pos',3);frames(1);ring(984,560)
+assert(panel.images.ui_ret_dot.cx==984 and panel.images.ui_ret_dot.cy==560)
+set('ret_pos',1);frames(1);shown();ring(984,560)
+local function wings(base_gap,diameter)
+    local gap=base_gap+math.sqrt(24^2+20^2)*0.14
+    local left,right=960-gap,960+gap
+    local expected={
+        {left-16.9,538.8,left-0.9,538.8,left+0.9,541.2},
+        {left-16.9,538.8,left+0.9,541.2,left-15.1,541.2},
+        {right+0.9,538.8,right+16.9,538.8,right+15.1,541.2},
+        {right+0.9,538.8,right+15.1,541.2,right-0.9,541.2},
+    }
+    for index,coords in ipairs(expected) do
+        for slot,value in ipairs(coords) do assert(math.abs(vertices[index][slot]-value)<0.001) end
+    end
+    assert(panel.images.ui_ret_dot.width==13.8 and panel.images.ui_ret_ring.width==diameter)
+end
+wings(24,20.4)
 aim.aiming=true
-frames(1);shown();assert(panel.images.ui_ret_ring.cx==984 and panel.images.ui_ret_ring.cy==560)
+frames(1);shown();ring(984,560);wings(21,18.6)
 for style=1,4 do
     set('ret_sty',style);frames(1);shown()
-    assert(panel.rects==(style<=2 and 4 or 0))
+    assert(panel.rects==(style==2 and 4 or 0) and panel.triangles==(style==1 and 4 or 0))
+    if style==4 then assert(not panel.images.ui_ret_ring) else ring(984,560) end
 end
-set('ret_sty',1);set('ret_out',2);frames(1);assert(layers[25].images.ui_ret_dot_bg)
+set('ret_sty',1);set('ret_out',2);frames(1)
+assert(layers[25].triangles==4 and layers[25].rects==0)
+assert(layers[25].images.ui_ret_dot_bg.width==13.8 and layers[25].images.ui_ret_ring_bg)
 set('ret_show',3);frames(1);hidden()
 aim.aiming=false;frames(1);shown()
 set('ret_show',2);frames(1);hidden()
@@ -100,8 +142,64 @@ local function step()
     reticle.step(mission.now,mission,player,aim,state,nil,options)
 end
 step();shown();fov=0.37;step();hidden();fov=1.15;step();step();step();shown()
-for _,tid in ipairs({'a4eff4fa','30294946','6cc38f79'}) do
+for _,tid in ipairs({'b697955d','a4eff4fa','30294946'}) do
     reticle.reset();state.tid=tid;step();shown()
 end
-state.tid='be9b793e';step();hidden();options.include_marksman=true;step();shown()
-return 'APW-1 frame + 4 styles + aim/hip + scope + switch + retry + other reticles PASS'
+for _,enabled in ipairs({false,true}) do
+    options.include_marksman=enabled
+    state.tid='15ae0889';step();hidden()
+    for _,tid in ipairs({'6cc38f79','be9b793e'}) do
+        state.tid=tid;step()
+        if enabled then shown() else hidden() end
+    end
+end
+state.tid='b697955d'
+options.include_marksman=false
+options.world=world
+local calls=0
+options.project_world=function(now,epoch,scene,scr,view,px,py,pz)
+    assert(now==mission.now and epoch==mission.epoch and scene==world and scr==screen and view==aim)
+    calls=calls+1
+    return px,py
+end
+aim.target={x=1000.3,y=510.9,z=15}
+aim.screen=nil
+step();ring(1000.5,511)
+assert(calls==1)
+aim.screen={x=960,y=540}
+aim.impact,aim.target={x=935,y=550,z=10},nil
+step();ring(935,550)
+screen.scale=2
+aim.screen={x=3100,y=1080,depth=1}
+step();ring(1550,540)
+assert(calls==2)
+aim.screen.depth=-1
+step();ring(935,550)
+screen.scale=1
+aim.impact,aim.screen=nil,nil
+aim.forward={x=0,y=1,z=0}
+step();ring(960,540)
+aim.forward.x=0.1
+step();assert(panel.images.ui_ret_ring.cx<960 and panel.images.ui_ret_ring.cy==540)
+aim.forward.z=0.1
+step();assert(panel.images.ui_ret_ring.cy>540)
+for index=1,20 do step() end
+ring(960,540)
+count=panel.draws
+for index=1,60 do step() end
+assert(panel.draws==count)
+aim.forward.x=0.3
+step();assert(panel.images.ui_ret_ring.cx<960)
+aim.screen={x=975,y=552}
+step();ring(975,552)
+aim.frozen=true
+aim.forward.x=-0.8
+step();ring(960,540)
+aim.screen=nil
+aim.target={x=985,y=518,z=50}
+step();ring(960,540);assert(calls==3)
+options.enabled=false;step();hidden()
+options.enabled,aim.frozen,aim.target=true,false,nil
+step();ring(960,540)
+assert(remote==0 and #errors==1)
+return 'native wings, 4 styles, hip/aim, scope, 3 sniper IDs, opt-in DMR, no Eruptor, 3 sway tiers and idle dedup PASS'

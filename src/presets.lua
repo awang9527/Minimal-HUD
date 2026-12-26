@@ -14,7 +14,7 @@ local function values(preset)
     local balanced, full = preset ~= 2, preset == 4
     local options = {
         enabled=true, arc_show=true, stage_arc=true, bg_heat=true, only_lo_sg=not full,
-        show_resup_sg=true, nade_auto=true, ret_on=true, ret_dmr=full, bp_boost=balanced,
+        show_resup_sg=true, nade_auto=true, ret_on=true, ret_dmr=false, bp_boost=balanced,
         pickup_on=full, mech_on=balanced, mech_parts_on=balanced, veh_on=balanced,
         veh_fuel_on=balanced, veh_seats_on=balanced, veh_ammo_on=balanced,
         tether_on=balanced, tgt_on=balanced, fld_on=balanced, bl_on=full, cmp_on=balanced,

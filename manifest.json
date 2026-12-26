@@ -1,11 +1,11 @@
 {
-  "Name": "Minimal Tactical HUD v3.1.1",
+  "Name": "Minimal Tactical HUD v3.1.2",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 46,
-  "Description": "简约战术 HUD v3.1.1 · 弧形弹药和热量条随角色投影，瞄准时平滑回中。 | Minimal Tactical HUD v3.1.1 · The projected ammo and heat arc glides back to screen center on aim.",
+  "Version": 47,
+  "Description": "简约战术 HUD v3.1.2 · 狙击步枪腰射与肩射准心采用双翼、中心圆点和动态枪口圆环。 | Minimal Tactical HUD v3.1.2 · Sniper hipfire and shoulder-aim reticle with slanted wings, a center dot and a live barrel-sway circle.",
   "Options": [
     {
-      "Name": "Minimal Tactical HUD v3.1.1",
+      "Name": "Minimal Tactical HUD v3.1.2",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"
