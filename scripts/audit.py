@@ -108,6 +108,7 @@ leftover_cmp = [p.name for p in (root / 'assets' / 'img').glob('cmp_*.png')]
 print(f'Official compass icons verified: {len(cmp_slugs)}, missing={missing_cmp}, leftover_custom={leftover_cmp}')
 assert not missing_cmp, f'Missing compass icons in patch_0: {missing_cmp}'
 assert not leftover_cmp, f'Leftover custom cmp_* icons: {leftover_cmp}'
+assert rhash('mods/minimal_hud/holo_anchor') in packed_lua, 'Missing holo_anchor Lua module in patch_0!'
 assert rhash('mods/minimal_hud/net_scope') in packed_lua, 'Missing net_scope Lua module in patch_0!'
 assert rhash('mods/minimal_hud/module_menu') not in packed_lua
 assert not any(token in raw for token in (b'module_menu', b'open_modules', b'minimal_hud.modules', b'ui_menu_'))

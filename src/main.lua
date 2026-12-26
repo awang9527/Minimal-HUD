@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.0.6'
+local VERSION = 'minimal_hud v3.1.0'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -9,6 +9,7 @@ local ModStamina  = require('mods/minimal_hud/stamina')
 local ModStrat    = require('mods/minimal_hud/stratagems')
 local ModWeapon   = require('mods/minimal_hud/weapon_state')
 local ModSupply3D = require('mods/minimal_hud/supply_3d')
+local ModHolo = require('mods/minimal_hud/holo_anchor')
 
 local ENT_FILTER_ALL      = { kinds = { 'sentry', 'emplacement', 'vehicle', 'enemy_turret' }, max = 64 }
 local ENT_FILTER_FRIENDLY = { kinds = { 'sentry', 'emplacement', 'vehicle' }, max = 48 }
@@ -35,6 +36,9 @@ local CFG = {
     -- Right minimalist HUD cluster (offsets relative to screen center in 1080p ref units)
     hud_dx = 156,
     hud_dy = 104,
+    holo_3d = true,
+    holo_tilt = 18,
+    holo_follow = 60,
     only_loadout_sg = true,
     show_resupply_sg = true,
     nade_auto_icon = true,
@@ -190,6 +194,7 @@ local ST = {
     strat = ModStrat.new(),
     wpn = ModWeapon.new(),
     sup = nil,
+    holo = nil, holo_opts = {},
     sup_opts = {},
     veh = nil,
     veh_opts = {},
@@ -1003,6 +1008,18 @@ local function register_options(now)
         '相对屏幕中心的垂直偏移。', 'Right HUD cluster vertical offset from screen center.',
         function(n) CFG.hud_dy = n end)
 
+    toggle('holo_3d', P_MAIN, '类3D全息人物投影模式', '3D Diegetic Character Projection', true,
+        '将右侧面板锚定在角色旁。', 'Anchor the right HUD cluster beside your character.',
+        function(value) CFG.holo_3d = value end)
+
+    slider('holo_tilt', P_MAIN, '3D 投影透视倾角 (°)', '3D Projection Perspective Tilt (deg)', 0, 30, 2, 18,
+        '调整面板的透视倾角。', 'Adjust the perspective angle of the projected HUD.',
+        function(value) CFG.holo_tilt = value end)
+
+    slider('holo_follow', P_MAIN, '3D 投影惯性跟随强度 (%)', '3D Inertial Sway & Turn Coupling (%)', 0, 100, 10, 60,
+        '调整镜头摆动和身体转向的影响。', 'Adjust camera sway and torso turn influence.',
+        function(value) CFG.holo_follow = value end)
+
     toggle('only_lo_sg', P_MAIN, '战备行仅显示本局携行战备', 'Show Mission Loadout Stratagems Only', true,
         '开启：仅显示本局携带的 4 槽战备（含补给）；关闭：追加显示其它任务配发战备。', 'On: show your 4 equipped loadout stratagems (plus Resupply); Off: include other mission-granted stratagems.',
         function(v) CFG.only_loadout_sg = v end)
@@ -1541,7 +1558,7 @@ local function compute_cluster_geom(scr, sc)
     return math.floor(x + 0.5), math.floor(y + 0.5), w
 end
 
-local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
+local function draw_bars(cv, plane, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
     if not cv then return end
     local hp_tgt = clamp(hp_frac or 1, 0, 1)
     if ST.hp_disp < 0 then ST.hp_disp, ST.hp_ghost = hp_tgt, hp_tgt end
@@ -1563,21 +1580,21 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
     end
 
     -- Bar 1: Health bar (clean horizontal strip under Row 1)
-    local hp_y = hy + 28 * sc
+    local hp_y = 28 * sc
     local hp_h = 5.5 * sc
     local hp_w = cluster_w
     local hp_rgb = (ST.hp_disp <= 0.35) and COL.DANGER or COL.WHITE
     local hp_fill_w = math.max(0, hp_w * clamp(ST.hp_disp, 0, 1))
     local ghost_w = math.max(0, hp_w * clamp(ST.hp_ghost, 0, 1))
 
-    cv:rect(hx + 1, hp_y + 1, hp_w, hp_h, rgba(COL.SHADOW, 85))
-    cv:rect(hx, hp_y, hp_w, hp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 92))
+    plane.quad(cv, 0, hp_y, hp_w, hp_h, rgba(COL.SHADOW, 85), 1, 1)
+    plane.quad(cv, 0, hp_y, hp_w, hp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 92))
     if ghost_w > hp_fill_w + 0.5 then
-        cv:rect(hx + hp_fill_w, hp_y, ghost_w - hp_fill_w, hp_h, p_col(245, 165, 150, 150))
+        plane.quad(cv, hp_fill_w, hp_y, ghost_w - hp_fill_w, hp_h, p_col(245, 165, 150, 150))
     else
-        cv:rect(0, 0, 0, 0, COL.INVIS)
+        plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
     end
-    cv:rect(hx, hp_y, hp_fill_w, hp_h, rgba(hp_rgb, 236))
+    plane.quad(cv, 0, hp_y, hp_fill_w, hp_h, rgba(hp_rgb, 236))
 
     -- Bar 2: Stamina bar directly underneath
     local st_y = hp_y + hp_h + 4 * sc
@@ -1587,28 +1604,28 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
         local ex = stam_st.exhausted
         local sa = ex and (175 + math.floor(55 * math.sin(now * 10))) or 224
         local s_rgb = ex and COL.WARN or COL.MUTED
-        cv:rect(hx + 1, st_y + 1, hp_w, st_h, rgba(COL.SHADOW, 75))
-        cv:rect(hx, st_y, hp_w, st_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 76))
-        cv:rect(hx, st_y, hp_w * sf, st_h, rgba(s_rgb, clamp(sa, 100, 240)))
+        plane.quad(cv, 0, st_y, hp_w, st_h, rgba(COL.SHADOW, 75), 1, 1)
+        plane.quad(cv, 0, st_y, hp_w, st_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 76))
+        plane.quad(cv, 0, st_y, hp_w * sf, st_h, rgba(s_rgb, clamp(sa, 100, 240)))
         -- subtle 30% recovery threshold notch while exhausted
         if ex then
-            cv:rect(hx + hp_w * 0.30, st_y - 0.5, 1.2 * sc, st_h + 1, rgba(COL.FLASH, 190))
+            plane.quad(cv, hp_w * 0.30, st_y - 0.5, 1.2 * sc, st_h + 1, rgba(COL.FLASH, 190))
         else
-            cv:rect(0, 0, 0, 0, COL.INVIS)
+            plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
         end
     else
         -- Keep primitive count fixed when vehicle/fallback hides stamina
-        cv:rect(hx + 1, st_y + 1, hp_w, st_h, rgba(COL.SHADOW, 45))
-        cv:rect(hx, st_y, hp_w, st_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 55))
-        cv:rect(hx, st_y, hp_w, st_h, p_col(COL.MUTED[1], COL.MUTED[2], COL.MUTED[3], 95))
-        cv:rect(0, 0, 0, 0, COL.INVIS)
+        plane.quad(cv, 0, st_y, hp_w, st_h, rgba(COL.SHADOW, 45), 1, 1)
+        plane.quad(cv, 0, st_y, hp_w, st_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 55))
+        plane.quad(cv, 0, st_y, hp_w, st_h, p_col(COL.MUTED[1], COL.MUTED[2], COL.MUTED[3], 95))
+        plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
     end
 
-    -- Bar 3: Backpack bar (Warp Pack / Guard Dog segmented cells / Deposit Pack ammo cells / Shield & Mobility; always 25 rects)
+    -- Bar 3: Backpack bar (Warp Pack / Guard Dog segmented cells / Deposit Pack ammo cells / Shield & Mobility; always 25 quads)
     local bp_y = st_y + st_h + 4.5 * sc
     local bp_h = 3.5 * sc
     if not (bp_mob and bp_mob.active) then
-        for _ = 1, 25 do cv:rect(0, 0, 0, 0, COL.INVIS) end
+        for _ = 1, 25 do plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
     elseif bp_mob.kind == 'deposit' or bp_mob.kind == 'guard_dog' then
         local n_cells, filled, fill_rgb, fill_a
         if bp_mob.kind == 'deposit' then
@@ -1636,20 +1653,20 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
         local cell_w = math.max(1.0, (hp_w - gap * (n_cells - 1)) / n_cells)
         local col_trk = p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82)
         local col_fil = p_col(fill_rgb[1], fill_rgb[2], fill_rgb[3], fill_a)
-        cv:rect(hx + 1, bp_y + 1, hp_w, bp_h, rgba(COL.SHADOW, 70))
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, rgba(COL.SHADOW, 70), 1, 1)
         for ci = 1, 12 do
             if ci <= n_cells then
-                local cx_i = hx + (ci - 1) * (cell_w + gap)
-                cv:rect(cx_i, bp_y, cell_w, bp_h, col_trk)
+                local cx_i = (ci - 1) * (cell_w + gap)
+                plane.quad(cv, cx_i, bp_y, cell_w, bp_h, col_trk)
                 local cf = clamp(filled - (ci - 1), 0, 1)
                 if cf > 0.01 then
-                    cv:rect(cx_i, bp_y, cell_w * cf, bp_h, col_fil)
+                    plane.quad(cv, cx_i, bp_y, cell_w * cf, bp_h, col_fil)
                 else
-                    cv:rect(0, 0, 0, 0, COL.INVIS)
+                    plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
                 end
             else
-                cv:rect(0, 0, 0, 0, COL.INVIS)
-                cv:rect(0, 0, 0, 0, COL.INVIS)
+                plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
+                plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
             end
         end
     elseif bp_mob.kind == 'warp' then
@@ -1665,7 +1682,7 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
         local w1 = usable * e_lethal
         local w2 = usable * (e_safe - e_lethal)
         local w3 = usable * (1 - e_safe)
-        local x1 = hx
+        local x1 = 0
         local x2 = x1 + w1 + gap
         local x3 = x2 + w2 + gap
 
@@ -1678,22 +1695,22 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
         end
         local col_fill = p_col(fill_rgb[1], fill_rgb[2], fill_rgb[3], fill_a)
 
-        cv:rect(hx + 1, bp_y + 1, hp_w, bp_h, rgba(COL.SHADOW, 65))
-        cv:rect(x1, bp_y, w1, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 68))
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, rgba(COL.SHADOW, 65), 1, 1)
+        plane.quad(cv, x1, bp_y, w1, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 68))
         local f1 = clamp(ef / e_lethal, 0, 1)
-        if f1 > 0.005 then cv:rect(x1, bp_y, w1 * f1, bp_h, col_fill) else cv:rect(0, 0, 0, 0, COL.INVIS) end
+        if f1 > 0.005 then plane.quad(cv, x1, bp_y, w1 * f1, bp_h, col_fill) else plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
 
-        cv:rect(x2, bp_y, w2, bp_h, p_col(COL.WARN[1], COL.WARN[2], COL.WARN[3], 58))
+        plane.quad(cv, x2, bp_y, w2, bp_h, p_col(COL.WARN[1], COL.WARN[2], COL.WARN[3], 58))
         local f2 = clamp((ef - e_lethal) / (e_safe - e_lethal), 0, 1)
-        if f2 > 0.005 then cv:rect(x2, bp_y, w2 * f2, bp_h, col_fill) else cv:rect(0, 0, 0, 0, COL.INVIS) end
+        if f2 > 0.005 then plane.quad(cv, x2, bp_y, w2 * f2, bp_h, col_fill) else plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
 
-        cv:rect(x3, bp_y, w3, bp_h, p_col(COL.SAFE_MINT[1], COL.SAFE_MINT[2], COL.SAFE_MINT[3], 54))
+        plane.quad(cv, x3, bp_y, w3, bp_h, p_col(COL.SAFE_MINT[1], COL.SAFE_MINT[2], COL.SAFE_MINT[3], 54))
         local f3 = clamp((ef - e_safe) / (1 - e_safe), 0, 1)
-        if f3 > 0.005 then cv:rect(x3, bp_y, w3 * f3, bp_h, col_fill) else cv:rect(0, 0, 0, 0, COL.INVIS) end
+        if f3 > 0.005 then plane.quad(cv, x3, bp_y, w3 * f3, bp_h, col_fill) else plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
 
-        cv:rect(x1 + w1 + gap * 0.5 - 0.5 * sc, bp_y - 1 * sc, 1.0 * sc, bp_h + 2 * sc, rgba(COL.DANGER, 215))
-        cv:rect(x2 + w2 + gap * 0.5 - 0.5 * sc, bp_y - 1 * sc, 1.0 * sc, bp_h + 2 * sc, rgba(COL.FLASH, 215))
-        for _ = 1, 16 do cv:rect(0, 0, 0, 0, COL.INVIS) end
+        plane.quad(cv, x1 + w1 + gap * 0.5 - 0.5 * sc, bp_y - 1 * sc, 1.0 * sc, bp_h + 2 * sc, rgba(COL.DANGER, 215))
+        plane.quad(cv, x2 + w2 + gap * 0.5 - 0.5 * sc, bp_y - 1 * sc, 1.0 * sc, bp_h + 2 * sc, rgba(COL.FLASH, 215))
+        for _ = 1, 16 do plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
     elseif bp_mob.kind == 'guard_dog_heat' then
         local hf = clamp(bp_mob.dog_heat_frac or 0, 0, 1)
         local locked = (bp_mob.dog_heat_locked == true)
@@ -1707,29 +1724,29 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
             h_rgb = COL.THRUST
             h_a = 216
         end
-        cv:rect(hx + 1, bp_y + 1, hp_w, bp_h, rgba(COL.SHADOW, 70))
-        cv:rect(hx, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
-        cv:rect(hx + hp_w * 0.80, bp_y, hp_w * 0.20, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 48))
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, rgba(COL.SHADOW, 70), 1, 1)
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
+        plane.quad(cv, hp_w * 0.80, bp_y, hp_w * 0.20, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 48))
         if hf > 0.005 then
-            cv:rect(hx, bp_y, hp_w * hf, bp_h, p_col(h_rgb[1], h_rgb[2], h_rgb[3], h_a))
+            plane.quad(cv, 0, bp_y, hp_w * hf, bp_h, p_col(h_rgb[1], h_rgb[2], h_rgb[3], h_a))
         else
-            cv:rect(0, 0, 0, 0, COL.INVIS)
+            plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
         end
-        cv:rect(hx + hp_w * 0.80, bp_y - 0.8 * sc, 1.0 * sc, bp_h + 1.6 * sc, rgba(COL.WARN, 210))
-        for _ = 1, 20 do cv:rect(0, 0, 0, 0, COL.INVIS) end
+        plane.quad(cv, hp_w * 0.80, bp_y - 0.8 * sc, 1.0 * sc, bp_h + 1.6 * sc, rgba(COL.WARN, 210))
+        for _ = 1, 20 do plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
     elseif bp_mob.kind == 'shield' then
         local sf = clamp(bp_mob.fill or 0, 0, 1)
-        cv:rect(hx + 1, bp_y + 1, hp_w, bp_h, rgba(COL.SHADOW, 70))
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, rgba(COL.SHADOW, 70), 1, 1)
         if bp_mob.sh_broken then
-            cv:rect(hx, bp_y, hp_w, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 64))
+            plane.quad(cv, 0, bp_y, hp_w, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], 64))
             if sf > 0.005 then
                 local pa = clamp(165 + math.floor(55 * math.sin(now * 10)), 115, 235)
-                cv:rect(hx, bp_y, hp_w * sf, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], pa))
+                plane.quad(cv, 0, bp_y, hp_w * sf, bp_h, p_col(COL.DANGER[1], COL.DANGER[2], COL.DANGER[3], pa))
             else
-                cv:rect(0, 0, 0, 0, COL.INVIS)
+                plane.quad(cv, 0, 0, 0, 0, COL.INVIS)
             end
         else
-            cv:rect(hx, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
+            plane.quad(cv, 0, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
             local s_rgb
             if sf <= 0.20 then
                 s_rgb = COL.DANGER
@@ -1739,12 +1756,12 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
                 s_rgb = COL.THRUST
             end
             local s_a = bp_mob.sh_recharging and clamp(195 + math.floor(38 * math.sin(now * 9)), 155, 240) or 234
-            cv:rect(hx, bp_y, hp_w * sf, bp_h, p_col(s_rgb[1], s_rgb[2], s_rgb[3], s_a))
+            plane.quad(cv, 0, bp_y, hp_w * sf, bp_h, p_col(s_rgb[1], s_rgb[2], s_rgb[3], s_a))
         end
-        for _ = 1, 22 do cv:rect(0, 0, 0, 0, COL.INVIS) end
+        for _ = 1, 22 do plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
     else
-        cv:rect(hx + 1, bp_y + 1, hp_w, bp_h, rgba(COL.SHADOW, 70))
-        cv:rect(hx, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, rgba(COL.SHADOW, 70), 1, 1)
+        plane.quad(cv, 0, bp_y, hp_w, bp_h, p_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], 82))
         local bfill = clamp(bp_mob.fill or 0, 0, 1)
         local bcol
         if bp_mob.kind == 'shield_hp' then
@@ -1762,13 +1779,33 @@ local function draw_bars(cv, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob
         else
             bcol = rgba(COL.WARN, 222)
         end
-        cv:rect(hx, bp_y, hp_w * bfill, bp_h, bcol)
-        for _ = 1, 22 do cv:rect(0, 0, 0, 0, COL.INVIS) end
+        plane.quad(cv, 0, bp_y, hp_w * bfill, bp_h, bcol)
+        for _ = 1, 22 do plane.quad(cv, 0, 0, 0, 0, COL.INVIS) end
     end
 end
 
-local function sg_slot_geom(hx, hy, cluster_w, sg_n, sc, bp_active)
-    local sg_y = hy + (bp_active and 75.5 or 68.0) * sc
+local function icon_box(plane, lu, lv, width, height, sc)
+    local cx, cy, local_sc = plane.pt(lu + width * 0.5, lv + height * 0.5)
+    local ratio = local_sc / sc
+    width, height = width * ratio, height * ratio
+    return cx - width * 0.5, cy - height * 0.5, width, height
+end
+
+local function cluster_image(cv, plane, sc, name, lu, lv, width, height, style)
+    local px, py, wide, tall = icon_box(plane, lu, lv, width, height, sc)
+    cv:image(name, px, py, wide, tall, style)
+end
+
+local function cluster_text(cv, plane, sc, text, lu, lv, style, shadow)
+    local px, py, local_sc = plane.pt(lu, lv)
+    local ratio = local_sc / sc
+    style.size = style.size * ratio
+    if style.max_width then style.max_width = style.max_width * ratio end
+    cv:text(text, px + (shadow or 0), py + (shadow or 0), style)
+end
+
+local function sg_slot_geom(cluster_w, sg_n, sc, bp_active)
+    local sg_y = (bp_active and 75.5 or 68.0) * sc
     local sz = (sg_n > 4) and (24 * sc) or (28 * sc)
     local step
     if sg_n <= 1 then
@@ -1782,7 +1819,7 @@ local function sg_slot_geom(hx, hy, cluster_w, sg_n, sc, bp_active)
 end
 
 -- Layer 82: Deduped Stratagem Icons (white default; light-gray base + 16-slice bottom-up white reveal on cooldown)
-local function draw_sg_icons(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active)
+local function draw_sg_icons(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
     if not cv then return end
     if sg_n <= 0 then
         if ST.dedup.sg_icons ~= '' then
@@ -1804,16 +1841,16 @@ local function draw_sg_icons(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_activ
         end
     end
     for i = sg_n + 1, #kb do kb[i] = nil end
-    local key = string.format('%d:%d:%.2f|%s|%s', hx, hy, sc, bp_active and '1' or '0', table.concat(kb, ','))
+    local key = string.format('%s|%s|%s', plane.ui_sig, bp_active and '1' or '0', table.concat(kb, ','))
     key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.sg_icons == key then return end
     ST.dedup.sg_icons = key
 
-    local sg_y, sz, step_x = sg_slot_geom(hx, hy, cluster_w, sg_n, sc, bp_active)
+    local row, size, step_x = sg_slot_geom(cluster_w, sg_n, sc, bp_active)
     cv:begin()
     for i = 1, sg_n do
         local s = sg_items[i]
-        local sx = hx + (i - 1) * step_x
+        local sx, sg_y, sz = icon_box(plane, (i - 1) * step_x, row, size, size, sc)
         if s.cooling then
             -- Light tactical gray base silhouette (cleanly distinct from bright white reveal)
             cv:image('mods/minimal_hud/img/' .. s.slug, sx, sg_y, sz, sz, { color = p_col(168, 174, 182, 148) })
@@ -1836,7 +1873,7 @@ local function draw_sg_icons(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_activ
 end
 
 -- Layer 86: Deduped Cooldown Timer Text + Top-Right Remaining Uses Badges (Eagle / Orbital Laser / Mechs / etc.)
-local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active)
+local function draw_sg_time(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
     if not cv then return end
     local kb = ST.str_buf
     local any = false
@@ -1852,12 +1889,12 @@ local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active
         if ST.dedup.sg_time ~= '' then cv:clear(); ST.dedup.sg_time = '' end
         return
     end
-    local key = string.format('%d:%d:%d:%.2f|%s|%s', hx, hy, sg_n, sc, bp_active and '1' or '0', table.concat(kb, ','))
+    local key = string.format('%s:%d|%s|%s', plane.ui_sig, sg_n, bp_active and '1' or '0', table.concat(kb, ','))
     key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.sg_time == key then return end
     ST.dedup.sg_time = key
 
-    local sg_y, sz, step = sg_slot_geom(hx, hy, cluster_w, sg_n, sc, bp_active)
+    local sg_y, sz, step = sg_slot_geom(cluster_w, sg_n, sc, bp_active)
     local ty = sg_y + sz + 3.0 * sc
     local tsz = 11 * sc
     local u_sz = 10.5 * sc
@@ -1865,19 +1902,19 @@ local function draw_sg_time(cv, hx, hy, cluster_w, sg_items, sg_n, sc, bp_active
     cv:begin()
     for i = 1, sg_n do
         local s = sg_items[i]
-        local sx = hx + (i - 1) * step
+        local sx = (i - 1) * step
         if s.cooling and s.timer_str ~= '' then
             local cx = sx + sz * 0.5
-            cv:text(s.timer_str, cx + 1, ty + 1, { size = tsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-            cv:text(s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.WHITE, 232) })
+            cluster_text(cv, plane, sc, s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+            cluster_text(cv, plane, sc, s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.WHITE, 232) })
         end
         if s.show_uses and s.uses ~= nil then
             local u_txt = 'x' .. tostring(s.uses)
             local u_rgb = (s.uses <= 0) and COL.DANGER or ((s.uses == 1) and COL.WARN or COL.WHITE)
             local u_a = (s.uses <= 0) and 238 or ((s.uses == 1) and 244 or 242)
             local ux = sx + sz + 1.5 * sc
-            cv:text(u_txt, ux + 1, uy + 1, { size = u_sz, align = 'right', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-            cv:text(u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(u_rgb, u_a) })
+            cluster_text(cv, plane, sc, u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+            cluster_text(cv, plane, sc, u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(u_rgb, u_a) })
         end
     end
     cv:finish()
@@ -1892,7 +1929,7 @@ local function format_bp_timer(sec)
 end
 
 -- Layer 78: Deduped Backpack Cooldown / Cooling Timer right beside Backpack bar
-local function draw_bp_time(cv, hx, hy, cluster_w, bp_mob, sc)
+local function draw_bp_time(cv, plane, cluster_w, bp_mob, sc)
     if not cv then return end
     if not (bp_mob and bp_mob.active) then
         if ST.dedup.bp_time ~= '' then cv:clear(); ST.dedup.bp_time = '' end
@@ -1989,7 +2026,7 @@ local function draw_bp_time(cv, hx, hy, cluster_w, bp_mob, sc)
         return
     end
 
-    local key = string.format('%d:%d:%.2f|%s|%s', hx, hy, sc, txt, tone)
+    local key = string.format('%s|%s|%s', plane.ui_sig, txt, tone)
     key = key .. '|A' .. ST.fade.out.right_q
     if ST.dedup.bp_time == key then return end
     ST.dedup.bp_time = key
@@ -1998,12 +2035,12 @@ local function draw_bp_time(cv, hx, hy, cluster_w, bp_mob, sc)
             or ((tone == 'warn') and COL.WARN
             or ((tone == 'thrust') and COL.THRUST
             or ((tone == 'muted') and COL.MUTED or COL.WHITE)))
-    local tx = hx + cluster_w + 5 * sc
-    local ty = hy + 40.5 * sc
+    local tx = cluster_w + 5 * sc
+    local ty = 40.5 * sc
     local tsz = 11 * sc
     cv:begin()
-    cv:text(txt, tx + 1, ty + 1, { size = tsz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-    cv:text(txt, tx, ty, { size = tsz, color = rgba(fg, 232) })
+    cluster_text(cv, plane, sc, txt, tx, ty, { size = tsz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+    cluster_text(cv, plane, sc, txt, tx, ty, { size = tsz, color = rgba(fg, 232) })
     cv:finish()
 end
 
@@ -2020,7 +2057,7 @@ local MODE_TEXT = {
     mode_deploy = { '部署', 'DEPLOY' }, mode_detonate = { '引爆', 'DETONATE' },
 }
 
-local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active, sc)
+local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc)
     if not cv then return end
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
@@ -2036,8 +2073,8 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         cons.stims <= 0 and '0' or '1', cons.grens <= 0 and '0' or '1', n_slug) or '-'
     local digits = #(ws.rounds_str or '')
     local b_key = show_ball and ('B:' .. tostring(held_sg.slug or '')) or '-'
-    local key = string.format('%d:%d:%d:%.2f|%s|%s|%s|%s|%s|%s|%s|%s',
-        hx, hy, digits, sc,
+    local key = string.format('%s:%d|%s|%s|%s|%s|%s|%s|%s|%s',
+        plane.ui_sig, digits,
         show_wpn and 'W' or '-',
         b_key,
         ws.show_mags and ((ws.mag_icon or 'ui_mag') .. ':' .. tostring(#(ws.mags_str or ''))) or '-',
@@ -2052,62 +2089,62 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
     if show_ball then
         if held_sg.slug then
             local ic_sz = 18 * sc
-            local m1_x = hx + cluster_w - ic_sz - 1 * sc
-            local m_y = hy + 3.5 * sc
-            cv:image('mods/minimal_hud/img/' .. held_sg.slug, m1_x, m_y, ic_sz, ic_sz, { color = rgba(COL.WHITE, 238) })
+            local m1_x = cluster_w - ic_sz - 1 * sc
+            local m_y = 3.5 * sc
+            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. held_sg.slug, m1_x, m_y, ic_sz, ic_sz, { color = rgba(COL.WHITE, 238) })
         end
     elseif show_wpn then
         -- Weapon-specific minimalist magazine icon immediately after rounds number
         if ws.show_mags then
-            local mag_x = hx + (digits * 13.5 + 6.5) * sc
-            local mag_y = hy + 4.5 * sc
+            local mag_x = (digits * 13.5 + 6.5) * sc
+            local mag_y = 4.5 * sc
             local m_col = ws.mags_low and rgba(COL.WARN, 232) or rgba(COL.MUTED, 218)
-            cv:image('mods/minimal_hud/img/' .. (ws.mag_icon or 'ui_mag'), mag_x, mag_y, 14 * sc, 15 * sc, { color = m_col })
+            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. (ws.mag_icon or 'ui_mag'), mag_x, mag_y, 14 * sc, 15 * sc, { color = m_col })
         end
         -- Right-aligned weapon mode icon(s)
         local m1 = ws.mode_icon1
         local ic_sz = 18 * sc
-        local m1_x = hx + cluster_w - ic_sz - 1 * sc
-        local m_y = hy + 3.5 * sc
+        local m1_x = cluster_w - ic_sz - 1 * sc
+        local m_y = 3.5 * sc
         local m1_col = ws.mode_unsafe and rgba(COL.DANGER, 240) or rgba(COL.WHITE, 224)
         if m1 then
-            cv:image('mods/minimal_hud/img/' .. m1, m1_x, m_y, ic_sz, ic_sz, { color = m1_col })
+            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. m1, m1_x, m_y, ic_sz, ic_sz, { color = m1_col })
         else
-            cv:text('—', m1_x + ic_sz / 2, m_y + 2 * sc, { size = 12 * sc, align = 'center', color = rgba(COL.MUTED, 176) })
+            cluster_text(cv, plane, sc, '—', m1_x + ic_sz / 2, m_y + 2 * sc, { size = 12 * sc, align = 'center', color = rgba(COL.MUTED, 176) })
         end
         local label = MODE_TEXT[m1]
         local ammo_first = m1 == 'mode_aphet' or m1 == 'mode_flak'
         local secondary_size = (ammo_first and 13 or 18) * sc
         if m1 == 'solo_silo' then
             local name = CFG.lang == 2 and 'Solo Silo Launcher' or '导弹井发射器'
-            local left = hx + 20 * sc
-            local top = hy + 5.5 * sc
+            local left = 20 * sc
+            local top = 5.5 * sc
             local room = m1_x - left - 4 * sc
             local size = (CFG.lang == 2 and 12 or 14) * sc
-            cv:text(name, left + 1, top + 1, {size = size, max_width = room, color = rgba(COL.SHADOW, COL.SHADOW[4])})
-            cv:text(name, left, top, {size = size, max_width = room, color = m1_col})
+            cluster_text(cv, plane, sc, name, left, top, {size = size, max_width = room, color = rgba(COL.SHADOW, COL.SHADOW[4])}, 1)
+            cluster_text(cv, plane, sc, name, left, top, {size = size, max_width = room, color = m1_col})
         elseif label or ws.rpm_text then
             local right = m1_x - (ws.mode_icon2 and secondary_size + 7 * sc or 3 * sc)
-            local room = right - hx - (digits * 13.5 + (ws.show_mags and 26 + #(ws.mags_str or '') * 9 or 5)) * sc
+            local room = right - (digits * 13.5 + (ws.show_mags and 26 + #(ws.mags_str or '') * 9 or 5)) * sc
             if room >= (ws.rpm_text and 32 or CFG.lang == 2 and 44 or 36) * sc then
                 local text = ws.rpm_text or label[CFG.lang == 2 and 2 or 1]
                 local size = (ws.rpm_text and 11 or 10) * sc
                 if m1 == 'mode_aphet' and CFG.lang ~= 2 then
                     if room >= 60 * sc then size = math.min(size, room / 7.2) else text = '穿甲高爆' end
                 end
-                cv:text(text, right, m_y + 3 * sc, {size = size, align = 'right', max_width = room, color = m1_col})
+                cluster_text(cv, plane, sc, text, right, m_y + 3 * sc, {size = size, align = 'right', max_width = room, color = m1_col})
             end
         end
         if ws.mode_icon2 then
-            cv:image('mods/minimal_hud/img/' .. ws.mode_icon2, m1_x - secondary_size - 4 * sc,
+            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. ws.mode_icon2, m1_x - secondary_size - 4 * sc,
                      m_y + (ic_sz - secondary_size) / 2, secondary_size, secondary_size,
                      { color = rgba(COL.MUTED, 215) })
         end
     end
 
     if show_c then
-        local cons_y = hy + (bp_active and 53.0 or 45.5) * sc
-        local right_x = hx + cluster_w
+        local cons_y = (bp_active and 53.0 or 45.5) * sc
+        local right_x = cluster_w
         local g_num_x = right_x - #g_str * 8.5 * sc
         local g_ic_w, g_ic_h = 13 * sc, 14 * sc
         local g_ic_x = g_num_x - g_ic_w - 2.5 * sc
@@ -2116,15 +2153,15 @@ local function draw_hud_icons(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_activ
         local s_ic_x = s_num_x - s_ic_w - 3 * sc
         local s_col = (cons.stims <= 0) and rgba(COL.DANGER, 224) or rgba(COL.WHITE, 226)
         local g_col = (cons.grens <= 0) and rgba(COL.DANGER, 224) or rgba(COL.MUTED, 224)
-        cv:image('mods/minimal_hud/img/stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, { color = s_col })
-        cv:image('mods/minimal_hud/img/' .. n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, { color = g_col })
+        cluster_image(cv, plane, sc, 'mods/minimal_hud/img/stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, { color = s_col })
+        cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, { color = g_col })
     end
     cv:finish()
     ST.dedup.hud_icons = key
 end
 
 -- Layer 70: Deduped Row 1 Numbers (Rounds + Mags OR Held Stratagem Name) & Consumables Counts
-local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active, sc, scr)
+local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc, scr)
     if not cv then return end
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
@@ -2136,8 +2173,8 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     local s_str = show_c and tostring(cons.stims) or ''
     local g_str = show_c and tostring(cons.grens) or ''
     local b_key = show_ball and ('B:' .. tostring(held_sg.name or '')) or '-'
-    local key = string.format('%d:%d:%.2f|%s|%s|%s|%s|%s|%s|%s|%s|%s',
-        hx, hy, sc,
+    local key = string.format('%s|%s|%s|%s|%s|%s|%s|%s|%s|%s',
+        plane.ui_sig,
         show_wpn and 'W' or '-',
         b_key,
         ws.rounds_str or '', ws.show_mags and (ws.mags_str or '') or '-',
@@ -2164,10 +2201,10 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
     if show_ball then
         if held_sg.name and held_sg.name ~= '' then
             local b_sz = (#held_sg.name > 18) and (13 * sc) or (15 * sc)
-            local b_y = hy + 5.5 * sc
+            local b_y = 5.5 * sc
             local max_w = cluster_w - 24 * sc
-            cv:text(held_sg.name, hx + 1, b_y + 1, { size = b_sz, max_width = max_w, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-            cv:text(held_sg.name, hx, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.WHITE, 242) })
+            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.WHITE, 242) })
         end
     elseif show_wpn then
         local r_rgb = (ws.alert == 'red' or ws.alert == 'overheat') and COL.DANGER
@@ -2177,21 +2214,21 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         local digits = #(ws.rounds_str or '')
 
         -- Remaining rounds (or heat %)
-        cv:text(ws.rounds_str, hx + 1, hy + 1, { size = 23 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-        cv:text(ws.rounds_str, hx, hy, { size = 23 * sc, color = rgba(r_rgb, 240) })
+        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, { size = 23 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, { size = 23 * sc, color = rgba(r_rgb, 240) })
 
         -- Remaining magazines right of tilted mag icon
         if ws.show_mags and ws.mags_str ~= '' then
-            local mx = hx + (digits * 13.5 + 22) * sc
-            local my = hy + 6.5 * sc
-            cv:text(ws.mags_str, mx + 1, my + 1, { size = 14 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-            cv:text(ws.mags_str, mx, my, { size = 14 * sc, color = rgba(m_rgb, 226) })
+            local mx = (digits * 13.5 + 22) * sc
+            local my = 6.5 * sc
+            cluster_text(cv, plane, sc, ws.mags_str, mx, my, { size = 14 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+            cluster_text(cv, plane, sc, ws.mags_str, mx, my, { size = 14 * sc, color = rgba(m_rgb, 226) })
         end
     end
 
     if show_c then
-        local cons_y = hy + (bp_active and 53.0 or 45.5) * sc
-        local right_x = hx + cluster_w
+        local cons_y = (bp_active and 53.0 or 45.5) * sc
+        local right_x = cluster_w
         local g_num_x = right_x - #g_str * 8.5 * sc
         local g_ic_w = 13 * sc
         local g_ic_x = g_num_x - g_ic_w - 2.5 * sc
@@ -2200,10 +2237,10 @@ local function draw_hud_nums(cv, hx, hy, cluster_w, ws, cons, held_sg, bp_active
         local n_sz = 13.5 * sc
         local s_rgb = (cons.stims <= 0) and COL.DANGER or COL.WHITE
         local g_rgb = (cons.grens <= 0) and COL.DANGER or COL.WHITE
-        cv:text(s_str, s_num_x + 1, n_y + 1, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-        cv:text(s_str, s_num_x, n_y, { size = n_sz, color = rgba(s_rgb, 236) })
-        cv:text(g_str, g_num_x + 1, n_y + 1, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-        cv:text(g_str, g_num_x, n_y, { size = n_sz, color = rgba(g_rgb, 236) })
+        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, { size = n_sz, color = rgba(s_rgb, 236) })
+        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
+        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, { size = n_sz, color = rgba(g_rgb, 236) })
     end
     cv:finish()
 end
@@ -2229,6 +2266,7 @@ local function reset_mission_state()
     ST.strat.reset()
     ST.wpn.reset()
     if ST.sup then pcall(ST.sup.reset) end
+    if ST.holo then pcall(ST.holo.reset) end
     if ST.field then pcall(ST.field.reset) end
     if ST.veh then
         if type(ST.veh.shutdown) == 'function' then pcall(ST.veh.shutdown) end
@@ -2662,6 +2700,25 @@ local function frame(dt)
     ST.fade.step(now, dt, me, aim, ws, stam_st, bp_mob, held_sg, sg_items, sg_n, CFG)
     local fade = ST.fade.out
 
+    local hx, hy, cluster_w = compute_cluster_geom(scr, sc)
+    local bp_on = bp_mob.active
+    if CFG.holo_3d ~= false and res_age >= 0.16 and not ST.sup then
+        local SR = rawget(_G, 'stingray')
+        if type(SR) == 'table' then ST.sup = ModSupply3D.new(SR) end
+    end
+    if not ST.holo then ST.holo = ModHolo.new(rawget(_G, 'stingray') or {}) end
+    local ho = ST.holo_opts
+    ho.enabled, ho.scr, ho.sc = CFG.holo_3d ~= false, scr, sc
+    ho.hx, ho.hy, ho.w2d, ho.h2d = hx, hy, cluster_w, 128 * sc
+    ho.hud_dx, ho.hud_dy, ho.arc_radius = CFG.hud_dx, CFG.hud_dy, CFG.arc_radius
+    ho.tilt_deg, ho.follow_pct, ho.has_pack = CFG.holo_tilt, CFG.holo_follow, bp_on
+    ho.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
+    ho.world, ho.load_level = ST.sc_live and ST.sc_world or nil, ST.guard.out.level
+    ho.has_camera = ST.sup and ST.sup.has_camera
+    ho.project_world = ST.sup and ST.sup.project_world
+    ho.get_fov = ST.sup and ST.sup.get_camera_fov
+    local plane = ST.holo.step(now, dt, m, me, aim, ho)
+
     -- 4. Draw low-layer constant-count shape canvases (0 rebuilds)
     if ST.canvases.arc_sh then
         ST.canvases.arc_sh:begin()
@@ -2669,23 +2726,21 @@ local function frame(dt)
         ST.canvases.arc_sh:finish()
     end
 
-    local hx, hy, cluster_w = compute_cluster_geom(scr, sc)
     local hp_frac = read_hp_frac(me, ST.hp_disp)
-    local bp_on = bp_mob.active
 
     if ST.canvases.bars_sh then
         ST.canvases.bars_sh:begin()
-        draw_pass(fade.right, draw_bars, ST.canvases.bars_sh, hx, hy, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
+        draw_pass(fade.right, draw_bars, ST.canvases.bars_sh, plane, cluster_w, sc, dt, hp_frac, stam_st, bp_mob, now)
         ST.canvases.bars_sh:finish()
     end
 
     -- 5. Draw high-layer deduped icon & text canvases
     local ui_alpha = fade.right_q / 100
-    draw_pass(ui_alpha, draw_sg_icons, ST.canvases.sg_icons, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
-    draw_pass(ui_alpha, draw_hud_icons, ST.canvases.hud_icons, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc)
-    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, hx, hy, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
-    draw_pass(ui_alpha, draw_sg_time, ST.canvases.sg_time, hx, hy, cluster_w, sg_items, sg_n, sc, bp_on)
-    draw_pass(ui_alpha, draw_bp_time, ST.canvases.bp_time, hx, hy, cluster_w, bp_mob, sc)
+    draw_pass(ui_alpha, draw_sg_icons, ST.canvases.sg_icons, plane, cluster_w, sg_items, sg_n, sc, bp_on)
+    draw_pass(ui_alpha, draw_hud_icons, ST.canvases.hud_icons, plane, cluster_w, ws, cons, held_sg, bp_on, sc)
+    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, plane, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
+    draw_pass(ui_alpha, draw_sg_time, ST.canvases.sg_time, plane, cluster_w, sg_items, sg_n, sc, bp_on)
+    draw_pass(ui_alpha, draw_bp_time, ST.canvases.bp_time, plane, cluster_w, bp_mob, sc)
 
     -- 6. World-space 3D ammo / stim / grenade / resupply markers (top layer = zero cascade)
     if res_age >= 0.18 and ST.canvases.supply then
@@ -3022,6 +3077,7 @@ shutdown = function(...)
     ST.cmp_players, ST.cmp_players_at, ST.cmp_players_good = nil, -99, -99
     sync_bp_rate(rawget(_G, 'HD2Data'), nil)
     if ST.sup then pcall(ST.sup.reset) end
+    if ST.holo then pcall(ST.holo.reset) end
     if ST.field then pcall(ST.field.reset) end
     if ST.veh then
         if type(ST.veh.shutdown) == 'function' then pcall(ST.veh.shutdown) end

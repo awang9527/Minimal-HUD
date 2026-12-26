@@ -39,6 +39,7 @@ LUA_MODULES = [
     ('src/hdr_ink.lua', 'mods/minimal_hud/hdr_ink', False),
     ('src/hub_guard.lua', 'mods/minimal_hud/hub_guard', False),
     ('src/weapon_state.lua', 'mods/minimal_hud/weapon_state', False),
+    ('src/holo_anchor.lua', 'mods/minimal_hud/holo_anchor', False),
     ('src/supply_3d.lua', 'mods/minimal_hud/supply_3d', False),
     ('src/vehicle_hud.lua', 'mods/minimal_hud/vehicle_hud', False),
     ('src/grenade_id.lua', 'mods/minimal_hud/grenade_id', False),

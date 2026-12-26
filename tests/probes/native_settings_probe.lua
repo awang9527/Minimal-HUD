@@ -28,7 +28,16 @@ end
 mission.in_mission = false
 require('mods/minimal_hud/main')
 frames(5)
-assert(total == 115 and writes == 0, 'option count '..total)
+assert(total == 118 and writes == 0, 'option count '..total)
+local holo = options[prefix..'holo_3d']
+assert(holo.mod_id == 'minimal_hud.main' and holo.type == 'toggle' and holo.default == true)
+set('holo_3d', false); set('holo_3d', true)
+for key,range in pairs({holo_tilt={0,30,2,18}, holo_follow={0,100,10,60}}) do
+    local spec = options[prefix..key]
+    assert(spec.mod_id == 'minimal_hud.main' and spec.type == 'slider', key)
+    assert(spec.min == range[1] and spec.max == range[2] and spec.step == range[3] and spec.default == range[4], key)
+    set(key, range[2]); set(key, range[4])
+end
 local guard_spec = options[prefix..'hub_guard']
 assert(guard_spec.mod_id == 'minimal_hud.main' and guard_spec.type == 'toggle' and guard_spec.default == true)
 for _,key in ipairs({'fade_on','fade_hold_sg','ads_dim_on'}) do
@@ -61,7 +70,7 @@ set('ret_on', false); frames(2)
 assert(not layers[63].images.ui_ret_dot, 'native reticle switch off')
 MDL.panel.visible = true
 frames(6)
-assert(total == 115 and writes == 0 and obsolete == 0 and #errors == 0)
+assert(total == 118 and writes == 0 and obsolete == 0 and #errors == 0)
 for choice = 2, 4 do
     written, writes = {}, 0
     set('preset', choice)
@@ -94,4 +103,4 @@ for choice = 2, 4 do
     assert(writes == before)
 end
 shutdown()
-return '9 native pages / 115 settings; saved preset zero writes, all preset values and callback guards PASS'
+return '9 native pages / 118 settings; saved preset zero writes, all preset values and callback guards PASS'

@@ -718,7 +718,10 @@ function M.new(E)
         return nil
     end
 
+    local function has_camera() return ST.cam_ok == true and ST.cam_obj ~= nil end
+
     return {
+        has_camera = has_camera,
         step = step,
         clear = clear,
         reset = reset,

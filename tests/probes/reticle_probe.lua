@@ -11,8 +11,9 @@ local settings, layers, errors = {}, {}, {}
 local prefix = lite and 'minimal_hud_v25_lite.' or full and 'minimal_hud_v25_full.' or 'minimal_hud.'
 local function set(option, value) assert(settings[prefix..option],option)(value) end
 local function canvas(spec)
-    local panel = {draws=0,screen=function() return screen end,show=noop,destroy=noop,text=noop,triangle=noop,circle=noop}
-    function panel:clear() self.images, self.rects = {}, 0 end
+    local panel = {draws=0,screen=function() return screen end,show=noop,destroy=noop,text=noop,circle=noop}
+    function panel:clear() self.images, self.rects, self.triangles = {}, 0, 0 end
+    function panel:triangle() self.triangles = self.triangles+1 end
     function panel:begin() self:clear() end
     function panel:finish() self.draws = self.draws+1 end
     function panel:rect() self.rects = self.rects+1 end

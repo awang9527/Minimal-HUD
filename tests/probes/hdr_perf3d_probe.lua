@@ -47,7 +47,7 @@ assert(hdr.out.detected and not hdr.out.active and hdr.out.sig == '0')
 r, g, b = hdr.apply(255, 255, 255)
 assert(r == 255 and g == 255 and b == 255)
 
--- 3. End-to-end integration with main.lua: HDR canvas guard + 33 bars_sh rects + compass D.players(false) + waypoint_tether zero-GC
+-- 3. End-to-end integration with main.lua: HDR canvas guard + 66 bars_sh triangles + compass D.players(false) + waypoint_tether zero-GC
 local peak_rgb = 0
 local orig_canvas = Gui.canvas
 Gui.canvas = function(spec)
@@ -86,7 +86,7 @@ frames(1)
 player_calls = 0
 set('cmp_on', true); set('cmp_mates', false); set('cmp_team_pins', false)
 frames(65)
-assert(layers[26].rects == 33, 'expected 33 bars_sh rects, got ' .. tostring(layers[26].rects))
+assert(layers[26].triangles == 66, 'expected 66 bars_sh triangles, got ' .. tostring(layers[26].triangles))
 assert(player_calls == 0, 'unexpected D.players poll when compass mates/pins off: ' .. player_calls)
 
 -- Turning on cmp_mates polls D.players(false) (never detail=true!)
@@ -236,4 +236,4 @@ assert(not tether.active)
 
 assert(remote == 0 and #errors == 0, 'guest isolation or errors failed')
 shutdown()
-return string.format('HDR, 33 bars_sh rects, compass, guest isolation, guard, tether %d colors/%d lines, near/far %d/%d, throttle PASS', colors, segments, near, far)
+return string.format('HDR, 66 bars_sh triangles, compass, guest isolation, guard, tether %d colors/%d lines, near/far %d/%d, throttle PASS', colors, segments, near, far)
