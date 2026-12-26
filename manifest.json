@@ -1,11 +1,11 @@
 {
-  "Name": "Minimal Tactical HUD v3.1.0",
+  "Name": "Minimal Tactical HUD v3.1.1",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 45,
-  "Description": "简约战术 HUD v3.1.0 · 右侧面板支持随角色移动的类 3D 全息投影，可调透视与惯性。 | Minimal Tactical HUD v3.1.0 · Character-anchored 3D HUD with adjustable perspective and inertial sway.",
+  "Version": 46,
+  "Description": "简约战术 HUD v3.1.1 · 弧形弹药和热量条随角色投影，瞄准时平滑回中。 | Minimal Tactical HUD v3.1.1 · The projected ammo and heat arc glides back to screen center on aim.",
   "Options": [
     {
-      "Name": "Minimal Tactical HUD v3.1.0",
+      "Name": "Minimal Tactical HUD v3.1.1",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

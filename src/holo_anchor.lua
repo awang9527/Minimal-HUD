@@ -2,6 +2,7 @@ local M = {}
 local RIG_NODE = 'attach_headlight'
 local BACK_BONES = { 'spine3', 'spine2', 'attach_backpack', 'backpack' }
 local BODY_SLICE, PACK_EASE, AIM_EASE = 400, 0.15, 0.12
+local RAD = math.pi / 180
 local abs, sqrt, exp, sin, cos = math.abs, math.sqrt, math.exp, math.sin, math.cos
 local function clamp(value, low, high) return math.max(low, math.min(value, high)) end
 local function finite(value) return type(value) == 'number' and abs(value) < math.huge end
@@ -46,11 +47,18 @@ function M.new(E)
     local dx, dy, dz, side, ads, yaw, pitch, sway_r, sway_u, dynamic
     local projected, candidate, corners, ui = {}, {}, {}, {}
     local next_ui, width, height, scale, left, top, depth_scale
+    local arc_ui, next_arc_ui = {}, 0
+    local cx2d, cy2d, u_arc, v_arc, arc_shift_x, arc_shift_y, proj_depth_scale
     local function reset()
         body_unit, body_world, bone_node, body_job, next_scan = nil, nil, nil, nil, 0
         dx, dy, dz, side, ads, yaw, pitch = 0, 0, 1.32, 0, 0, nil, nil
         sway_r, sway_u, dynamic, next_ui = 0, 0, 0, 0
         plane.active, plane.w3d, plane.ui_sig, ui[1] = false, 0, nil, nil
+        plane.arc_active, plane.arc_w3d, plane.arc_ui_sig = false, 0, nil
+        plane.u_arc, plane.v_arc, projected[1] = 0, 0, nil
+        cx2d, cy2d, u_arc, v_arc = 0, 0, 0, 0
+        arc_shift_x, arc_shift_y, proj_depth_scale = 0, 0, 1
+        arc_ui.x, arc_ui.y, arc_ui.scale, next_arc_ui = nil, nil, nil, 0
     end
     reset()
 
@@ -200,17 +208,103 @@ function M.new(E)
         return true
     end
 
+    local function homography(points, depth, lu, lv)
+        local across, down = lu / width, lv / height
+        local first = (1-across)*(1-down) / points[3]
+        local second = across*(1-down) / points[6]
+        local third = (1-across)*down / points[9]
+        local fourth = across*down / points[12]
+        local denom = first + second + third + fourth
+        if denom < 0.15 then denom = 0.15 end
+        local inv = 1 / denom
+        return (first*points[1]+second*points[4]+third*points[7]+fourth*points[10])*inv,
+               (first*points[2]+second*points[5]+third*points[8]+fourth*points[11])*inv,
+               scale * clamp(depth * inv, 0.72, 1.25)
+    end
+
     function plane.pt(lu, lv)
         if not plane.active then return left + lu, top + lv, scale end
-        local across, down = lu / width, lv / height
-        local first = (1-across)*(1-down) / corners[3]
-        local second = across*(1-down) / corners[6]
-        local third = (1-across)*down / corners[9]
-        local fourth = across*down / corners[12]
-        local inv = 1 / (first + second + third + fourth)
-        return (first*corners[1]+second*corners[4]+third*corners[7]+fourth*corners[10])*inv,
-               (first*corners[2]+second*corners[5]+third*corners[8]+fourth*corners[11])*inv,
-               scale * clamp(depth_scale * inv, 0.72, 1.25)
+        return homography(corners, depth_scale, lu, lv)
+    end
+
+    local function raw_pt(lu, lv)
+        return homography(projected, proj_depth_scale, lu, lv)
+    end
+
+    function plane.arc_pt(ox, oy)
+        if not plane.arc_active then return cx2d + ox, cy2d + oy, scale end
+        local px, py, local_sc = raw_pt(u_arc + ox, v_arc + oy)
+        local weight = plane.arc_w3d
+        return lerp(cx2d + ox, px + arc_shift_x, weight),
+               lerp(cy2d + oy, py + arc_shift_y, weight), lerp(scale, local_sc, weight)
+    end
+
+    function plane.arc_quad(cv, r_in, r_out, a0_deg, a1_deg, color)
+        local a0, a1 = a0_deg * RAD, a1_deg * RAD
+        local c0, s0, c1, s1 = cos(a0), sin(a0), cos(a1), sin(a1)
+        local x0i, y0i, x0o, y0o, x1i, y1i, x1o, y1o
+        if plane.arc_active then
+            x0i, y0i = plane.arc_pt(c0 * r_in, s0 * r_in)
+            x0o, y0o = plane.arc_pt(c0 * r_out, s0 * r_out)
+            x1i, y1i = plane.arc_pt(c1 * r_in, s1 * r_in)
+            x1o, y1o = plane.arc_pt(c1 * r_out, s1 * r_out)
+        else
+            x0i, y0i = cx2d + c0 * r_in, cy2d + s0 * r_in
+            x0o, y0o = cx2d + c0 * r_out, cy2d + s0 * r_out
+            x1i, y1i = cx2d + c1 * r_in, cy2d + s1 * r_in
+            x1o, y1o = cx2d + c1 * r_out, cy2d + s1 * r_out
+        end
+        cv:triangle(x0i, y0i, x0o, y0o, x1o, y1o, color)
+        cv:triangle(x0i, y0i, x1o, y1o, x1i, y1i, color)
+    end
+
+    local function fit_arc(scr, radius)
+        proj_depth_scale = hypot(projected[7]-projected[1], projected[8]-projected[2]) / height
+        local span = (radius + 12 * scale) * 0.65
+        local upper = v_arc + (radius - 4 * scale) * 0.77
+        local x1, y1 = raw_pt(u_arc - span, upper)
+        local x2, y2 = raw_pt(u_arc + span, upper)
+        local x3, y3 = raw_pt(u_arc, upper)
+        local x4, y4 = raw_pt(u_arc, v_arc + radius + 24 * scale)
+        local margin = 16 * scale
+        arc_shift_x = clamp(0, margin - math.min(x1,x2,x3,x4), scr.w - margin - math.max(x1,x2,x3,x4))
+        arc_shift_y = clamp(0, margin - math.min(y1,y2,y3,y4), scr.h - margin - math.max(y1,y2,y3,y4))
+    end
+
+    local function arc_signature(now, level, radius)
+        if not plane.arc_active then
+            if arc_ui.x or arc_ui.cx ~= cx2d or arc_ui.cy ~= cy2d or arc_ui.scale ~= scale then
+                plane.arc_ui_sig = string.format('%d:%d:%.2f', cx2d, cy2d, scale)
+                arc_ui.x, arc_ui.cx, arc_ui.cy, arc_ui.scale = nil, cx2d, cy2d, scale
+            end
+            return
+        end
+        if arc_ui.x and level >= 2 and now < next_arc_ui then return end
+        local ax, ay, asc = plane.arc_pt(0, radius + 12 * scale)
+        if arc_ui.x and abs(ax-arc_ui.x) < 0.75 and abs(ay-arc_ui.y) < 0.75 and abs(asc-arc_ui.scale) < 0.01 then return end
+        arc_ui.x, arc_ui.y, arc_ui.scale, next_arc_ui = ax, ay, asc, now + 1/30
+        plane.arc_ui_sig = string.format('A3D:%d:%d:%.2f', ax*2, ay*2, asc)
+    end
+
+    local function blend_weight(value, wanted, dt, enter, leave)
+        if not projected[1] then return 0 end
+        local weight = damp(value, wanted and 1 or 0, dt, wanted and enter or leave)
+        return weight < 0.004 and 0 or weight > 0.996 and 1 or weight
+    end
+
+    local function step_arc(now, dt, valid, aim, opts, scr)
+        if scr then
+            cx2d = scr.w * 0.5
+            cy2d = scr.h * 0.5 + (8 + (opts.arc_dy or 0)) * scale
+        end
+        local radius = (opts.arc_radius or 52) * scale
+        u_arc, v_arc = -(radius * 0.63 + 12 * scale), 38 * scale - radius
+        if valid then fit_arc(scr, radius) end
+        local aiming = type(aim) == 'table' and (aim.aiming == true or aim.frozen == true)
+        local want_arc = valid and opts.arc_3d ~= false and not aiming
+        local weight = blend_weight(plane.arc_w3d, want_arc, dt, 0.13, 0.075)
+        plane.arc_w3d, plane.arc_active, plane.u_arc, plane.v_arc = weight, weight > 0, u_arc, v_arc
+        arc_signature(now, opts.load_level or 0, radius)
     end
 
     function plane.quad(cv, lu, lv, wide, tall, col, shx, shy)
@@ -250,9 +344,10 @@ function M.new(E)
         local flat_changed = left ~= opts.hx or top ~= opts.hy or scale ~= opts.sc
         left, top, scale, width, height = opts.hx, opts.hy, opts.sc, opts.w2d, opts.h2d
         dt = math.max(0, dt or 0)
-        local valid = project(now, dt, mission.epoch, me, aim, opts, opts.scr or mission.screen)
-        local blend = damp(plane.w3d, valid and 1 or 0, dt, valid and 0.14 or 0.08)
-        blend = blend < 0.004 and 0 or blend > 0.996 and 1 or blend
+        local scr = opts.scr or mission.screen
+        local valid = project(now, dt, mission.epoch, me, aim, opts, scr)
+        step_arc(now, dt, valid, aim, opts, scr)
+        local blend = blend_weight(plane.w3d, valid, dt, 0.14, 0.08)
         plane.w3d, plane.active, plane.side, plane.dz, plane.ads_t = blend, blend > 0, side, dz, ads
         if not valid then yaw, pitch = nil, nil end
         if blend == 0 then

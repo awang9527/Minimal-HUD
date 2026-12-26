@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.0'
+local VERSION = 'minimal_hud v3.1.1'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -37,6 +37,7 @@ local CFG = {
     hud_dx = 156,
     hud_dy = 104,
     holo_3d = true,
+    holo_arc_3d = true,
     holo_tilt = 18,
     holo_follow = 60,
     only_loadout_sg = true,
@@ -1012,6 +1013,11 @@ local function register_options(now)
         '将右侧面板锚定在角色旁。', 'Anchor the right HUD cluster beside your character.',
         function(value) CFG.holo_3d = value end)
 
+    toggle('holo_arc_3d', P_MAIN, '弧形弹药条 3D 投影 (瞄准平滑回中)', '3D Projected Curved Arc (Centers on Aim)', true,
+        '非瞄准时将弧形弹药/热量条以 3D 投影锚定在角色旁，举枪瞄准时平滑回到屏幕中心。',
+        'Projects the curved ammo/heat arc in 3D beside your diver during hipfire and smoothly glides it back to screen center while aiming.',
+        function(v) CFG.holo_arc_3d = v end)
+
     slider('holo_tilt', P_MAIN, '3D 投影透视倾角 (°)', '3D Projection Perspective Tilt (deg)', 0, 30, 2, 18,
         '调整面板的透视倾角。', 'Adjust the perspective angle of the projected HUD.',
         function(value) CFG.holo_tilt = value end)
@@ -1239,20 +1245,6 @@ local function register_options(now)
 end
 
 -- ---------------------------------------------------------------- Constant-Count Shape Drawing Helpers
-local DEG2RAD = math.pi / 180
-
-local function emit_arc_quad(cv, cx, cy, r_in, r_out, a0_deg, a1_deg, color)
-    local a0, a1 = a0_deg * DEG2RAD, a1_deg * DEG2RAD
-    local c0, s0 = math.cos(a0), math.sin(a0)
-    local c1, s1 = math.cos(a1), math.sin(a1)
-    local x0i, y0i = cx + c0 * r_in,  cy + s0 * r_in
-    local x0o, y0o = cx + c0 * r_out, cy + s0 * r_out
-    local x1i, y1i = cx + c1 * r_in,  cy + s1 * r_in
-    local x1o, y1o = cx + c1 * r_out, cy + s1 * r_out
-    cv:triangle(x0i, y0i, x0o, y0o, x1o, y1o, color)
-    cv:triangle(x0i, y0i, x1o, y1o, x1i, y1i, color)
-end
-
 local function emit_blank_quad(cv)
     cv:triangle(0, 0, 0, 0, 0, 0, COL.INVIS)
     cv:triangle(0, 0, 0, 0, 0, 0, COL.INVIS)
@@ -1273,7 +1265,7 @@ local function heat_slot_rgb(slot)
     return COL.HEAT_PRI
 end
 
-local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi, cx, cy, inner, outer, now)
+local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi, plane, inner, outer, now)
     if not show then
         for _ = 1, 28 do emit_blank_quad(cv) end
         return
@@ -1302,31 +1294,28 @@ local function emit_cooling_lane(cv, show, slot, raw_frac, locked, flash, multi,
     for index = 1, 14 do
         local start = 109 - (index - 1) * 38 / 14
         local finish = 109 - index * 38 / 14
-        emit_arc_quad(cv, cx, cy, inner, outer, start, finish, track)
+        plane.arc_quad(cv, inner, outer, start, finish, track)
         local edge = math.max(finish, 109 - frac * 38)
-        if edge < start then emit_arc_quad(cv, cx, cy, inner, outer, start, edge, fill)
+        if edge < start then plane.arc_quad(cv, inner, outer, start, edge, fill)
         else emit_blank_quad(cv) end
     end
 end
 
-local function cooling_strip(cv, ws, cx, cy, radius, sc, now)
+local function cooling_strip(cv, ws, plane, radius, sc, now)
     if CFG.bg_heat == false then
         for _ = 1, 56 do emit_blank_quad(cv) end
         return
     end
     local multi = (ws.bg_heat_count or 0) >= 2
     emit_cooling_lane(cv, ws.bg_heat_show == true, ws.bg_heat_slot, ws.bg_heat_frac,
-        ws.bg_heat_locked == true, ws.bg_heat_flash, multi, cx, cy, radius + 5.2 * sc, radius + 7.4 * sc, now)
+        ws.bg_heat_locked == true, ws.bg_heat_flash, multi, plane, radius + 5.2 * sc, radius + 7.4 * sc, now)
     emit_cooling_lane(cv, multi and ws.bg_heat2_show == true, ws.bg_heat2_slot, ws.bg_heat2_frac,
-        ws.bg_heat2_locked == true, ws.bg_heat2_flash, multi, cx, cy, radius + 8.8 * sc, radius + 11.0 * sc, now)
+        ws.bg_heat2_locked == true, ws.bg_heat2_flash, multi, plane, radius + 8.8 * sc, radius + 11.0 * sc, now)
 end
 
-local function draw_center_arc(cv, scr, ws, sc, now)
+local function draw_center_arc(cv, plane, scr, ws, sc, now)
     if not cv then return end
     local show = (CFG.arc_show ~= false) and ws.visible and (ws.arc_mode ~= 'hidden')
-    local sw, sh = scr.w, scr.h
-    local cx = sw * 0.5
-    local cy = sh * 0.5 + (8 + CFG.arc_dy) * sc
     local r_mid = (CFG.arc_radius or 52) * sc
     local half_th = 2.75 * sc
     local r_in, r_out = r_mid - half_th, r_mid + half_th
@@ -1367,7 +1356,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                         if trk_h_used < 40 then
                             local sa0 = ca0 - (s - 1) * (cell_span / sub)
                             local sa1 = ca0 - s * (cell_span / sub)
-                            emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, sa0, sa1, col_trk_aa)
+                            plane.arc_quad(cv, r_in_aa, r_out_aa, sa0, sa1, col_trk_aa)
                             trk_h_used = trk_h_used + 1
                         end
                     end
@@ -1375,7 +1364,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                         if trk_used < 40 then
                             local sa0 = ca0 - (s - 1) * (cell_span / sub)
                             local sa1 = ca0 - s * (cell_span / sub)
-                            emit_arc_quad(cv, cx, cy, r_in, r_out, sa0, sa1, col_trk)
+                            plane.arc_quad(cv, r_in, r_out, sa0, sa1, col_trk)
                             trk_used = trk_used + 1
                         end
                     end
@@ -1389,7 +1378,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                             if fil_h_used < 40 then
                                 local sa0 = ca0 - (s - 1) * (f_span / f_sub)
                                 local sa1 = ca0 - s * (f_span / f_sub)
-                                emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, sa0, sa1, col_fil_aa)
+                                plane.arc_quad(cv, r_in_aa, r_out_aa, sa0, sa1, col_fil_aa)
                                 fil_h_used = fil_h_used + 1
                             end
                         end
@@ -1397,7 +1386,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                             if fil_used < 40 then
                                 local sa0 = ca0 - (s - 1) * (f_span / f_sub)
                                 local sa1 = ca0 - s * (f_span / f_sub)
-                                emit_arc_quad(cv, cx, cy, r_in, r_out, sa0, sa1, col_fil)
+                                plane.arc_quad(cv, r_in, r_out, sa0, sa1, col_fil)
                                 fil_used = fil_used + 1
                             end
                         end
@@ -1411,11 +1400,11 @@ local function draw_center_arc(cv, scr, ws, sc, now)
             local frac = clamp(ws.arc_frac or 0, 0, 1)
             local col_trk_aa, col_trk = aa_pair(COL.TRACK, (mode == 'reload') and 95 or 85)
             for s = 1, SEG do
-                emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk_aa)
+                plane.arc_quad(cv, r_in_aa, r_out_aa, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk_aa)
                 trk_h_used = trk_h_used + 1
             end
             for s = 1, SEG do
-                emit_arc_quad(cv, cx, cy, r_in, r_out, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk)
+                plane.arc_quad(cv, r_in, r_out, A_START - (s - 1) * seg_a, A_START - s * seg_a, col_trk)
                 trk_used = trk_used + 1
             end
 
@@ -1443,11 +1432,11 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                 local f_segs = math.max(1, math.min(SEG, math.ceil(SEG * frac)))
                 local f_step = f_total_deg / f_segs
                 for s = 1, f_segs do
-                    emit_arc_quad(cv, cx, cy, r_in_aa, r_out_aa, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil_aa)
+                    plane.arc_quad(cv, r_in_aa, r_out_aa, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil_aa)
                     fil_h_used = fil_h_used + 1
                 end
                 for s = 1, f_segs do
-                    emit_arc_quad(cv, cx, cy, r_in, r_out, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil)
+                    plane.arc_quad(cv, r_in, r_out, A_START - (s - 1) * f_step, A_START - s * f_step, col_fil)
                     fil_used = fil_used + 1
                 end
             end
@@ -1461,7 +1450,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                     for s = 1, W_SEGS do
                         local u = (s - 0.5) / W_SEGS
                         local wa = (u <= frac) and 215 or 105
-                        emit_arc_quad(cv, cx, cy, wrn_r_in, wrn_r_out,
+                        plane.arc_quad(cv, wrn_r_in, wrn_r_out,
                                       A_START - (s - 1) * (SPAN / W_SEGS),
                                       A_START - s * (SPAN / W_SEGS), rgba(COL.RELOAD_EMPTY, wa))
                         wrn_used = wrn_used + 1
@@ -1484,7 +1473,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                         local u = (s - 0.5) / W_SEGS
                         local rgb = (u >= 0.45 or frac >= crit) and COL.DANGER or COL.WARN
                         local col_w = p_col(rgb[1], rgb[2], rgb[3], clamp(hot_alpha, 80, 250))
-                        emit_arc_quad(cv, cx, cy, wrn_r_in, wrn_r_out,
+                        plane.arc_quad(cv, wrn_r_in, wrn_r_out,
                                       w_a0 - (s - 1) * (w_span / W_SEGS),
                                       w_a0 - s * (w_span / W_SEGS), col_w)
                         wrn_used = wrn_used + 1
@@ -1496,12 +1485,12 @@ local function draw_center_arc(cv, scr, ws, sc, now)
             if mode == 'reload' then
                 if frac > 0.01 and frac < 0.995 then
                     local ta = A_START - frac * SPAN
-                    emit_arc_quad(cv, cx, cy, r_in - 1.2 * sc, r_out + 1.5 * sc, ta + 0.7, ta - 0.7, rgba(COL.FLASH, 245))
+                    plane.arc_quad(cv, r_in - 1.2 * sc, r_out + 1.5 * sc, ta + 0.7, ta - 0.7, rgba(COL.FLASH, 245))
                     tick_used = tick_used + 1
                 end
                 if not marks and is_empty and ws.alert ~= 'ready' then
                     local ca = A_START - 0.78 * SPAN
-                    emit_arc_quad(cv, cx, cy, r_in - 0.8 * sc, r_out + 3.4 * sc, ca + 0.65, ca - 0.65, rgba(COL.RELOAD_EMPTY, 210))
+                    plane.arc_quad(cv, r_in - 0.8 * sc, r_out + 3.4 * sc, ca + 0.65, ca - 0.65, rgba(COL.RELOAD_EMPTY, 210))
                     tick_used = tick_used + 1
                 end
             else
@@ -1509,13 +1498,13 @@ local function draw_center_arc(cv, scr, ws, sc, now)
                 if wf and wf > 0.05 and wf < 0.99 then
                     local ta = A_START - wf * SPAN
                     local tr_out = ws.danger_zone and (r_out + 4.4 * sc) or (r_out + 1.6 * sc)
-                    emit_arc_quad(cv, cx, cy, r_in - 1.0 * sc, tr_out, ta + 0.65, ta - 0.65, rgba(COL.WARN, 230))
+                    plane.arc_quad(cv, r_in - 1.0 * sc, tr_out, ta + 0.65, ta - 0.65, rgba(COL.WARN, 230))
                     tick_used = tick_used + 1
                 end
                 local cm = ws.crit_mark
                 if cm and cm ~= wf and cm > 0.05 and cm < 0.99 then
                     local ta = A_START - cm * SPAN
-                    emit_arc_quad(cv, cx, cy, r_in - 1.2 * sc, r_out + 4.6 * sc, ta + 0.7, ta - 0.7, rgba(COL.DANGER, 245))
+                    plane.arc_quad(cv, r_in - 1.2 * sc, r_out + 4.6 * sc, ta + 0.7, ta - 0.7, rgba(COL.DANGER, 245))
                     tick_used = tick_used + 1
                 end
             end
@@ -1527,7 +1516,7 @@ local function draw_center_arc(cv, scr, ws, sc, now)
         if paused then
             local step = progress * SPAN / 16
             for index = 1, 16 do
-                emit_arc_quad(cv, cx, cy, r_out + 1.4 * sc, r_out + 2.8 * sc,
+                plane.arc_quad(cv, r_out + 1.4 * sc, r_out + 2.8 * sc,
                     A_START - (index - 1) * step, A_START - index * step, rgba(COL.RELOAD_TAC, 195))
             end
             wrn_used = 16
@@ -1535,12 +1524,12 @@ local function draw_center_arc(cv, scr, ws, sc, now)
         for _, mark in ipairs(marks) do
             local angle = A_START - mark * SPAN
             local color = progress >= mark and rgba(COL.FLASH, 250) or rgba(COL.WARN, 165)
-            emit_arc_quad(cv, cx, cy, paused and r_out + 0.6 * sc or r_in - 0.8 * sc,
+            plane.arc_quad(cv, paused and r_out + 0.6 * sc or r_in - 0.8 * sc,
                 r_out + (paused and 3.2 or 2.0) * sc, angle + 0.75, angle - 0.75, color)
             tick_used = tick_used + 1
         end
     end
-    cooling_strip(cv, ws, cx, cy, r_out, sc, now)
+    cooling_strip(cv, ws, plane, r_out, sc, now)
     for _ = trk_h_used + 1, 40 do emit_blank_quad(cv) end
     for _ = trk_used + 1, 40 do emit_blank_quad(cv) end
     for _ = fil_h_used + 1, 40 do emit_blank_quad(cv) end
@@ -2161,7 +2150,7 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
 end
 
 -- Layer 70: Deduped Row 1 Numbers (Rounds + Mags OR Held Stratagem Name) & Consumables Counts
-local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc, scr)
+local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc)
     if not cv then return end
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
@@ -2185,17 +2174,18 @@ local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active,
     key = key .. '|' .. label
     if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
     key = key .. '|A' .. ST.fade.out.right_q
-    if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q end
+    if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q .. '|P' .. plane.arc_ui_sig end
     if ST.dedup.hud_nums == key then return end
     ST.dedup.hud_nums = key
 
     cv:begin()
     if label ~= '' then
         opacity = ST.fade.out.arc_q / 100
-        local center = scr.w * 0.5
-        local top = scr.h * 0.5 + ((ws.bg_heat_show and CFG.bg_heat ~= false and 20 or 14) + CFG.arc_dy + CFG.arc_radius) * sc
-        cv:text(label, center + 1, top + 1, {size=10 * sc, align='center', color=rgba(COL.SHADOW, COL.SHADOW[4])})
-        cv:text(label, center, top, {size=10 * sc, align='center', color=rgba(COL.WHITE, 215)})
+        local oy_lbl = ((ws.bg_heat_show and CFG.bg_heat ~= false and 12 or 6) + CFG.arc_radius) * sc
+        local lx, ly, lsc = plane.arc_pt(0, oy_lbl)
+        local lsz = 10 * lsc
+        cv:text(label, lx + 1, ly + 1, { size = lsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
+        cv:text(label, lx, ly, { size = lsz, align = 'center', color = rgba(COL.WHITE, 215) })
         opacity = ST.fade.out.right_q / 100
     end
     if show_ball then
@@ -2711,6 +2701,7 @@ local function frame(dt)
     ho.enabled, ho.scr, ho.sc = CFG.holo_3d ~= false, scr, sc
     ho.hx, ho.hy, ho.w2d, ho.h2d = hx, hy, cluster_w, 128 * sc
     ho.hud_dx, ho.hud_dy, ho.arc_radius = CFG.hud_dx, CFG.hud_dy, CFG.arc_radius
+    ho.arc_3d, ho.arc_dy = CFG.holo_arc_3d ~= false, CFG.arc_dy
     ho.tilt_deg, ho.follow_pct, ho.has_pack = CFG.holo_tilt, CFG.holo_follow, bp_on
     ho.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
     ho.world, ho.load_level = ST.sc_live and ST.sc_world or nil, ST.guard.out.level
@@ -2722,7 +2713,7 @@ local function frame(dt)
     -- 4. Draw low-layer constant-count shape canvases (0 rebuilds)
     if ST.canvases.arc_sh then
         ST.canvases.arc_sh:begin()
-        draw_pass(fade.arc, draw_center_arc, ST.canvases.arc_sh, scr, ws, sc, now)
+        draw_pass(fade.arc, draw_center_arc, ST.canvases.arc_sh, plane, scr, ws, sc, now)
         ST.canvases.arc_sh:finish()
     end
 
@@ -2738,7 +2729,7 @@ local function frame(dt)
     local ui_alpha = fade.right_q / 100
     draw_pass(ui_alpha, draw_sg_icons, ST.canvases.sg_icons, plane, cluster_w, sg_items, sg_n, sc, bp_on)
     draw_pass(ui_alpha, draw_hud_icons, ST.canvases.hud_icons, plane, cluster_w, ws, cons, held_sg, bp_on, sc)
-    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, plane, cluster_w, ws, cons, held_sg, bp_on, sc, scr)
+    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, plane, cluster_w, ws, cons, held_sg, bp_on, sc)
     draw_pass(ui_alpha, draw_sg_time, ST.canvases.sg_time, plane, cluster_w, sg_items, sg_n, sc, bp_on)
     draw_pass(ui_alpha, draw_bp_time, ST.canvases.bp_time, plane, cluster_w, bp_mob, sc)
 
