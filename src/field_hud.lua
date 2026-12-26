@@ -105,8 +105,7 @@ local function norm_hex(tp)
     return tp:upper():gsub('%s+', '')
 end
 
-local function label_for(x, is_en)
-    local hx = norm_hex(x.type)
+local function label_for(x, hx, is_en)
     local row = hx and LABEL_BY_HEX[hx] or nil
     if row then return is_en and row[1] or row[2] end
     local nm = type(x.name) == 'string' and x.name or ''
@@ -143,7 +142,16 @@ local function label_for(x, is_en)
     return (nm ~= '' and #nm <= 18) and nm or 'UNIT'
 end
 
-local function extract_ammo_info(x)
+local function set_ammo(it, heat, frac, first, second)
+    if it.ammo_first ~= first or it.ammo_second ~= second or it.ammo_heat ~= heat then
+        local label = tostring(first)
+        if second then label = label .. '/' .. tostring(second) elseif heat then label = label .. '%' end
+        it.ammo_label, it.ammo_first, it.ammo_second = label, first, second
+    end
+    it.has_ammo, it.ammo_heat, it.ammo_frac = true, heat, frac
+end
+
+local function extract_ammo_into(x, it)
     -- Direct ammo on sentry / emplacement
     local a = type(x.ammo) == 'table' and x.ammo or nil
     if a then
@@ -152,7 +160,7 @@ local function extract_ammo_info(x)
             local hm = tonumber(a.heat.max)
             if finite(hv) and finite(hm) and hm > 0 then
                 local hf = clamp(hv / hm, 0, 1)
-                return { is_heat = true, frac = hf, label = tostring(math.floor(hf * 100 + 0.5)) .. '%' }
+                return set_ammo(it, true, hf, math.floor(hf * 100 + 0.5))
             end
         end
         local rds = tonumber(a.rounds)
@@ -166,17 +174,13 @@ local function extract_ammo_info(x)
                 local mmx = tonumber(a.mags_max)
                 if finite(mmx) and mmx > 0 then total_max = cap + mmx * cap else total_max = math.max(total, cap) end
             end
-            return {
-                is_heat = false,
-                frac = clamp(total / math.max(1, total_max), 0, 1),
-                label = tostring(math.max(0, math.floor(total + 0.5))),
-            }
+            return set_ammo(it, false, clamp(total / math.max(1, total_max), 0, 1), math.max(0, math.floor(total + 0.5)))
         end
     end
     -- Mounted weapons summary on parked vehicles / mechs
     if type(x.weapons) == 'table' and #x.weapons > 0 then
         local sum_r, sum_c = 0, 0
-        local parts = nil
+        local first, second
         for i = 1, math.min(2, #x.weapons) do
             local w = x.weapons[i]
             local wa = type(w) == 'table' and type(w.ammo) == 'table' and w.ammo or nil
@@ -189,11 +193,11 @@ local function extract_ammo_info(x)
                 end
                 sum_r = sum_r + r
                 sum_c = sum_c + c
-                if not parts then parts = tostring(r) else parts = parts .. '/' .. tostring(r) end
+                if first then second = r else first = r end
             end
         end
-        if parts and sum_c > 0 then
-            return { is_heat = false, frac = clamp(sum_r / sum_c, 0, 1), label = parts }
+        if first and sum_c > 0 then
+            return set_ammo(it, false, clamp(sum_r / sum_c, 0, 1), first, second)
         end
     end
     return nil
@@ -225,14 +229,13 @@ function M.new()
     local ST = {
         cv_last = nil,
         gui_dirty = false,
-        last_key = nil,
-        last_draw_at = -99,
+        last_eval_at = -99,
         prev_t = 0,
         fade_cur = 1.0,
         items = {},
         item_pool = {},
         vis = {},
-        key_buf = {},
+        vis_cache = {}, vis_cache_n = 0, vis_cache_sc = nil, vis_cache_en = nil,
         hex_cache = {}, hex_cache_n = 0,
         col_pool = {}, col_n = 0,
         txt_pool = {}, txt_n = 0,
@@ -268,18 +271,19 @@ function M.new()
         return o
     end
 
-    local function clear_gui(cv)
+    local function clear_gui(cv, evaluated_at)
         local target = cv or ST.cv_last
         if target and ST.gui_dirty then
             pcall(target.clear, target)
             ST.gui_dirty = false
         end
-        ST.last_key = nil
+        ST.last_eval_at = evaluated_at or -99
+        ST.vis_cache_n, ST.vis_cache_sc = 0, nil
+        ST.vis_cache_en = nil
     end
 
     local function reset()
         clear_gui()
-        ST.last_draw_at = -99
         ST.fade_cur = 1.0
     end
 
@@ -296,12 +300,13 @@ function M.new()
             return
         end
         local camx, camy, camz = aim.camera.x, aim.camera.y, aim.camera.z
-        if not (finite(camx) and finite(camy) and finite(camz)) then
+        local fx, fy, fz = aim.forward.x, aim.forward.y, aim.forward.z
+        if not (finite(camx) and finite(camy) and finite(camz) and finite(fx) and finite(fy) and finite(fz)) then
             clear_gui(cv)
             return
         end
         local mex, mey, mez = camx, camy, camz
-        if type(me) == 'table' and type(me.position) == 'table' and finite(me.position.x) then
+        if type(me) == 'table' and type(me.position) == 'table' and finite(me.position.x) and finite(me.position.y) and finite(me.position.z) then
             mex, mey, mez = me.position.x, me.position.y, me.position.z
         end
 
@@ -320,7 +325,8 @@ function M.new()
         end
 
         local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
-        if ST.gui_dirty and (now - ST.last_draw_at) < min_dt then return end
+        if now - ST.last_eval_at < min_dt then return end
+        ST.last_eval_at = now
 
         local max_r_friendly = clamp(tonumber(opts.range_friendly) or 75, 20, 160)
         local max_r_turret = clamp(tonumber(opts.range_turret) or 80, 30, 160)
@@ -332,11 +338,11 @@ function M.new()
 
         for i = 1, #ents do
             local x = ents[i]
-            if type(x) == 'table' and type(x.position) == 'table' and finite(x.position.x) then
+            if type(x) == 'table' and type(x.position) == 'table' and finite(x.position.x) and finite(x.position.y) and finite(x.position.z) then
                 local kind = x.kind
                 local raw_t = x.type
                 local hx = nil
-                if raw_t ~= nil then
+                if type(raw_t) == 'string' then
                     local ch = ST.hex_cache[raw_t]
                     if ch ~= nil then
                         hx = ch or nil
@@ -371,26 +377,28 @@ function M.new()
                     if want then
                         local px, py, pz = x.position.x, x.position.y, x.position.z
                         local dx, dy, dz = px - mex, py - mey, pz - mez
-                        local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        local d2 = dx * dx + dy * dy + dz * dz
                         -- Skip the vehicle the player is currently riding so it never overlaps the seated Vehicle HUD
-                        local is_own_ride = (kind == 'vehicle') and riding and (d < 5.5)
-                        if (not is_own_ride) and d >= 1.8 and d <= max_r then
+                        local is_own_ride = (kind == 'vehicle') and riding and (d2 < 5.5 * 5.5)
+                        if not is_own_ride and d2 >= 3.24 and d2 <= max_r * max_r
+                           and (px-camx)*fx + (py-camy)*fy + (pz+z_off-camz)*fz > 0.45 then
+                            local d = math.sqrt(d2)
                             local hf = nil
                             if finite(x.health_frac) then
                                 hf = clamp(x.health_frac, 0, 1)
                             elseif finite(x.health) and finite(x.health_max) and x.health_max > 0 then
                                 hf = clamp(x.health / x.health_max, 0, 1)
                             end
-                            local ammo_info = (kind ~= 'enemy_turret') and extract_ammo_info(x) or nil
                             n_items = n_items + 1
                             local it = item_pool[n_items]
                             if not it then it = {}; item_pool[n_items] = it end
                             it.kind = kind
-                            it.label = label_for(x, is_en)
+                            it.label = label_for(x, hx, is_en)
                             it.x, it.y, it.z = px, py, pz + z_off
                             it.d, it.max_r, it.prio = d, max_r, prio
                             it.hp_frac = hf
-                            it.ammo = ammo_info
+                            it.has_ammo = false
+                            if kind ~= 'enemy_turret' then extract_ammo_into(x, it) end
                             items[n_items] = it
                         end
                     end
@@ -398,7 +406,7 @@ function M.new()
             end
         end
 
-        if n_items == 0 then clear_gui(cv); return end
+        if n_items == 0 then clear_gui(cv, now); return end
         if n_items > 1 then table.sort(items, sort_items_cmp) end
 
         local scr = opts.scr
@@ -436,30 +444,37 @@ function M.new()
                 local a = math.floor(228 * ST.fade_cur * f_fade * cfade + 0.5)
                 if a >= 20 then
                     n_vis = n_vis + 1
-                    it.gx = math.floor(gx * 2 + 0.5) * 0.5
-                    it.gy = math.floor(gy * 2 + 0.5) * 0.5
+                    it.gx, it.gy = gx, gy
                     it.alpha = a
                     vis[n_vis] = it
                 end
             end
         end
 
-        if n_vis == 0 then clear_gui(cv); return end
+        if n_vis == 0 then clear_gui(cv, now); return end
 
-        local kb = ST.key_buf
-        for i = 1, n_vis do
-            local it = vis[i]
-            local hp_q = it.hp_frac and math.floor(it.hp_frac * 20 + 0.5) or -1
-            local am_s = it.ammo and (it.ammo.label .. ':' .. tostring(math.floor(it.ammo.frac * 20 + 0.5))) or ''
-            kb[i] = string.format('%s:%s:%.1f:%.1f:%d:%d:%d:%s',
-                it.kind, it.label, it.gx, it.gy, math.floor(it.d + 0.5),
-                math.floor(it.alpha * 0.125 + 0.5) * 8, hp_q, am_s)
+        local changed = not ST.gui_dirty or ST.vis_cache_n ~= n_vis or ST.vis_cache_sc ~= sc or ST.vis_cache_en ~= is_en
+        for index = 1, n_vis do
+            local it, prev = vis[index], ST.vis_cache[index]
+            it.dist_i, it.alpha_q = math.floor(it.d + 0.5), math.floor(it.alpha * 0.125 + 0.5)
+            it.hp_q = it.hp_frac and math.floor(it.hp_frac * 20 + 0.5) or -1
+            it.ammo_q = it.has_ammo and math.floor(it.ammo_frac * 20 + 0.5) or -1
+            if not prev or prev.kind ~= it.kind or prev.dist_i ~= it.dist_i or prev.alpha_q ~= it.alpha_q
+               or prev.label ~= it.label or prev.hp_q ~= it.hp_q or prev.has_ammo ~= it.has_ammo
+               or (it.has_ammo and (prev.ammo_q ~= it.ammo_q or prev.ammo_label ~= it.ammo_label or prev.ammo_heat ~= it.ammo_heat))
+               or math.abs(it.gx - prev.gx) >= 1 or math.abs(it.gy - prev.gy) >= 1 then changed = true end
         end
-        for i = n_vis + 1, #kb do kb[i] = nil end
-        local key = tostring(sc) .. '|' .. (is_en and 'E' or 'Z') .. '|' .. table.concat(kb, ';')
-        ST.last_draw_at = now
-        if key == ST.last_key and ST.gui_dirty then return end
-        ST.last_key = key
+        if not changed then return end
+        ST.vis_cache_n, ST.vis_cache_sc = n_vis, sc
+        ST.vis_cache_en = is_en
+        for index = 1, n_vis do
+            local it, prev = vis[index], ST.vis_cache[index]
+            if not prev then prev = {}; ST.vis_cache[index] = prev end
+            prev.kind, prev.gx, prev.gy = it.kind, it.gx, it.gy
+            prev.dist_i, prev.alpha_q = it.dist_i, it.alpha_q
+            prev.label, prev.hp_q, prev.has_ammo = it.label, it.hp_q, it.has_ammo
+            prev.ammo_q, prev.ammo_label, prev.ammo_heat = it.ammo_q, it.ammo_label, it.ammo_heat
+        end
         ST.col_n, ST.txt_n = 0, 0
 
         local s = sc or 1.0
@@ -467,7 +482,7 @@ function M.new()
         for i = 1, n_vis do
             local it = vis[i]
             local a = it.alpha
-            local gx, gy = it.gx, it.gy
+            local gx, gy = math.floor(it.gx * 2 + 0.5) * 0.5, math.floor(it.gy * 2 + 0.5) * 0.5
             local is_enemy = (it.kind == 'enemy_turret')
             local accent = is_enemy and COL.DANGER or ((it.kind == 'vehicle') and COL.VEH or COL.SENTRY)
 
@@ -475,7 +490,7 @@ function M.new()
             local x0 = gx - bar_w * 0.5
             local lbl_sz = 9.5 * s
             local sub_sz = 8.5 * s
-            local dist_str = tostring(math.floor(it.d + 0.5)) .. 'm'
+            local dist_str = tostring(it.dist_i) .. 'm'
 
             if is_enemy then
                 -- Compact hostile turret warning pip + name + distance (+ HP bar only if damaged)
@@ -514,17 +529,17 @@ function M.new()
                 end
 
                 -- Mini Ammo / Heat bar + compact count below
-                if it.ammo then
+                if it.has_ammo then
                     local ah = 2.2 * s
-                    local acol = it.ammo.is_heat
-                        and ((it.ammo.frac >= 0.80) and COL.DANGER or COL.HEAT)
-                        or ((it.ammo.frac <= 0.20) and COL.WARN or COL.AMMO)
+                    local acol = it.ammo_heat
+                        and ((it.ammo_frac >= 0.80) and COL.DANGER or COL.HEAT)
+                        or ((it.ammo_frac <= 0.20) and COL.WARN or COL.AMMO)
                     cv:rect(x0 + 1, cur_y + 1, bar_w, ah, alloc_col(10, 12, 16, a * 0.45))
                     cv:rect(x0, cur_y, bar_w, ah, alloc_col(COL.TRACK[1], COL.TRACK[2], COL.TRACK[3], a * 0.34))
-                    cv:rect(x0, cur_y, bar_w * it.ammo.frac, ah, alloc_col(acol[1], acol[2], acol[3], a))
+                    cv:rect(x0, cur_y, bar_w * it.ammo_frac, ah, alloc_col(acol[1], acol[2], acol[3], a))
                     cur_y = cur_y + ah + 1.6 * s
-                    cv:text(it.ammo.label, gx + 1, cur_y + 1, alloc_txt(sub_sz, COL.SHADOW, a * 0.60, 'center'))
-                    cv:text(it.ammo.label, gx, cur_y, alloc_txt(sub_sz, acol, a * 0.95, 'center'))
+                    cv:text(it.ammo_label, gx + 1, cur_y + 1, alloc_txt(sub_sz, COL.SHADOW, a * 0.60, 'center'))
+                    cv:text(it.ammo_label, gx, cur_y, alloc_txt(sub_sz, acol, a * 0.95, 'center'))
                 end
             end
         end

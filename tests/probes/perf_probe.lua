@@ -76,14 +76,17 @@ do
     local me = { life = 'alive', position = { x = 0, y = 0, z = 0 } }
     local aim = { camera = { x = 0, y = 0, z = 1.6 }, forward = { x = 0, y = 1, z = 0 } }
     local opts = {
-        cv = cv, enabled = true, marks_on = true, zones_on = false,
+        canvas = cv, on = true, aim = aim, marks_on = true, zones_on = false,
         t1 = true, t2 = true, t3 = true, t4 = true,
         scr = { w = 1920, h = 1080 }, project_world = proj, lang = 1,
     }
     -- 60 frames over 1 second with static target
+    HD2Data = D
     for i = 1, 60 do
-        tgt.step(20.0 + i * (1 / 60), 1 / 60, mis, me, aim, D, opts, 1.0)
+        tgt.step(20.0 + i * (1 / 60), 1 / 60, mis, me, opts)
     end
+    HD2Data = nil
+    assert(marks_calls > 0 and begin_calls > 0, 'target probe did not run')
     assert(marks_calls <= 25, 'expected D.marks() throttled <=25/s at 60 FPS, got ' .. tostring(marks_calls))
     assert(begin_calls <= 3, 'expected static target HUD to skip unchanged redraws (<=3), got ' .. tostring(begin_calls))
 end
@@ -119,4 +122,166 @@ do
     assert(begin_calls == 1, 'expected static field_hud 1 canvas build, got ' .. tostring(begin_calls))
 end
 
-print('perf_probe: OK')
+local function noop() end
+local function vec(px, py, pz) return {x=px, y=py, z=pz} end
+local world, mission = {}, {in_mission=true, epoch=1}
+local screen = {w=1920, h=1080, scale=1}
+local me = {life='alive', position=vec(0,0,0), peer='aa'}
+local view = {camera=vec(0,0,1.6), forward=vec(0,1,0)}
+local function canvas()
+    return {
+        draws=0, begin=function(self) self.draws=self.draws+1 end,
+        finish=noop, clear=noop, image=noop, text=noop, rect=noop, circle=noop, triangle=noop,
+        screen=function() return screen end,
+    }
+end
+
+do
+    local buffers, projections, rear, offset = 0, 0, 0, 0
+    local front, behind, camera = vec(0,20,0), vec(0,-20,0), {}
+    local engine = {
+        Application={worlds=function() return {world} end, back_buffer_size=function()
+            buffers=buffers+1; return 1920,1080
+        end},
+        World={units=function() return {camera} end, units_by_resource=function(_, resource)
+            if resource=='cc102a849e8930ef' then return {front,behind} end
+        end},
+        Unit={alive=function() return true end, world_position=function(unit) return unit end,
+            num_cameras=function() return 1 end, camera=function() return camera end},
+        Camera={world_position=function() return view.camera end, world_to_screen=function(_, point)
+            projections=projections+1
+            if point.y<0 then rear=rear+1 end
+            return vec(800+offset,500,1)
+        end},
+        IdString64={from_hex=function(hex) return hex end}, Vector3=vec,
+    }
+    local supply = require('mods/minimal_hud/supply_3d').new(engine)
+    local opts = {cv=canvas(), world=world, scene_ok=true, hz=60}
+    for index=1,20 do
+        assert(supply.project_world(40,1,world,screen,view,0,20,1)==800)
+    end
+    assert(buffers==1 and projections==20, 'shared back buffer')
+    for index=1,30 do
+        offset=index%2==0 and 0.38 or -0.38
+        supply.step(40+index/120,mission,me,view,opts,1)
+    end
+    assert(buffers==1 and rear==0 and projections==35 and opts.cv.draws==1, 'supply culling, pacing or jitter')
+    offset=2
+    supply.step(40.30,mission,me,view,opts,1)
+    assert(opts.cv.draws==2, 'pickup movement')
+    supply.project_world(40.51,1,world,screen,view,0,20,1)
+    assert(buffers==2, 'back buffer expiration')
+    supply.project_world(40.52,1,world,{w=960,h=540,scale=2},view,0,20,1)
+    assert(buffers==3, 'back buffer resize')
+end
+
+do
+    local field = require('mods/minimal_hud/field_hud').new()
+    local calls, rear, jitter = 0, 0, 0
+    local entities = {
+        {kind='sentry',position=vec(0,20,0),health=500,health_max=500,ammo={rounds=5,capacity=10}},
+        {kind='sentry',position=vec(0,-20,0),health=500,health_max=500},
+    }
+    local opts = {cv=canvas(),scr=screen,hz=60,project_world=function(_,_,_,_,_,px,py)
+        calls=calls+1
+        if py<0 then rear=rear+1 end
+        return 820+jitter,500-jitter
+    end}
+    for index=1,30 do
+        jitter=index%2==0 and 0.38 or -0.38
+        field.step(50+index/120,mission,me,view,entities,opts,1)
+    end
+    assert(rear==0 and calls==15 and opts.cv.draws==1, 'field culling, pacing or jitter')
+    entities[1].health=400
+    field.step(50+31/120,mission,me,view,entities,opts,1)
+    assert(opts.cv.draws==2, 'field HP feedback')
+    entities[1].ammo=nil
+    field.step(50+33/120,mission,me,view,entities,opts,1)
+    assert(opts.cv.draws==3, 'stale pooled ammo')
+end
+
+do
+    local target = require('mods/minimal_hud/target_hud').new()
+    local jitter, damage = 0, nil
+    local mark={entity=501,type='1A7FCDFF98C664B0',enemy=true,health=2400,position=vec(0,30,0)}
+    HD2Data={marks=function() return {mark} end, on=function(event,handler)
+        if event=='entity_damaged' then damage=handler end
+        return {active=function() return true end,unsubscribe=noop}
+    end}
+    local opts={canvas=canvas(),scr=screen,aim=view,on=true,t3=true,load_level=1,
+        project_world=function() return 960+jitter,420 end}
+    for index=1,120 do target.step(60+index/60,1/60,mission,me,opts) end
+    assert(opts.canvas.draws==1, 'static target redraws: '..opts.canvas.draws)
+    for index=1,30 do
+        jitter=index%2==0 and 0.38 or -0.38
+        target.step(62+index/120,1/120,mission,me,opts)
+    end
+    assert(opts.canvas.draws==1, 'subpixel target jitter')
+    jitter=10
+    target.step(62.26,0.01,mission,me,opts)
+    target.step(62.27,0.01,mission,me,opts)
+    assert(opts.canvas.draws==2, 'position-only rate gate')
+    damage({entity_id=501,entity={pos=mark.position},type=mark.type,local_attacker=true,enemy=true,
+        damage=300,health=2100,max_health=2400,time=62.27})
+    target.step(62.275,0.005,mission,me,opts)
+    assert(opts.canvas.draws==3, 'combat feedback delayed by position gate')
+    HD2Data=nil
+end
+
+do
+    local compass = require('mods/minimal_hud/compass').new({})
+    local opts={cv_sh=canvas(),cv_ui=canvas(),scr=screen,sc=1,scene_ok=false}
+    for index=1,60 do
+        view.forward.x=math.tan(math.rad(index%2==0 and 0.1 or -0.1))
+        compass.step(70+index/120,mission,me,view,nil,opts)
+    end
+    assert(opts.cv_sh.draws==1 and opts.cv_ui.draws==1, 'compass jitter across north')
+    view.forward.x=math.tan(math.rad(2))
+    compass.step(70.53,mission,me,view,nil,opts)
+    assert(opts.cv_sh.draws==2 and opts.cv_ui.draws==2, 'compass rotation')
+    view.forward.x=0
+end
+
+do
+    local scans, reads, aim_calls = 0, 0, 0
+    local session, gun = {}, {}
+    local resource = '8dc91f277c6096ee'
+    local engine = {
+        Application={main_world=function() return world end,worlds=function() return {world} end},
+        World={create_line_object=function() return {} end,destroy_line_object=noop,
+            units_by_resource=function(_,hash)
+                if hash==resource then scans=scans+1; return {gun} end
+                return {}
+            end},
+        Unit={alive=function(unit) return unit==gun end,debug_name=function() return '#ID['..resource..']' end,
+            num_scene_graph_items=function() return 3 end,has_node=function() return true end,node=function() return 2 end,
+            world_position=function(_,node)
+                if node==2 then reads=reads+1 end
+                return vec(0,0.2,1.42)
+            end},
+        IdString64={from_hex=function(hex) return hex end}, Vector3=vec, Color=function() return {} end,
+        LineObject={add_line=noop,reset=noop,dispatch=noop},
+        Network={game_session=function() return session end,peer_id=function() return 'aa' end},
+        GameSession={in_session=function() return true end,game_session_host=function() return 'ff' end,
+            objects_owned_by=function() return {3} end,game_object_exists=function(_,id) return id==3 end,
+            game_object_is_type=function(_,id,kind) return id==3 and kind=='zoaemkb' end},
+    }
+    local blast=require('mods/minimal_hud/blast_adapter').new(engine)
+    local weapon={last_id=3,last_slot='primary',bound={id=3,t={id='15ae0889'}}}
+    me.weapon={entity=3,slot='primary'}
+    view.aiming=true
+    local opts={aim=view,on=true,primary=true,blast=false,landing=false,arc=false,support_mode=3}
+    local hub={aim=function() aim_calls=aim_calls+1; return view end}
+    local function frame(index)
+        blast.step(80+index/60,mission,me,weapon,hub,opts,1,12)
+        assert(blast.status=='DRAWING','blast status '..blast.status)
+    end
+    for index=1,20 do frame(index) end
+    assert(aim_calls==0 and scans==1 and reads>=20,'muzzle cache scans='..scans..' reads='..reads)
+    gun={}
+    frame(21); frame(22)
+    assert(scans==2 and reads>=22,'dead muzzle rescan')
+    blast.shutdown()
+end
+
+return '8 perf checks: supply/field culling, target combat, compass jitter, muzzle reuse PASS'

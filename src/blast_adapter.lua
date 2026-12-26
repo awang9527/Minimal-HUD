@@ -22,15 +22,37 @@ local function call(fn, ...)
     if ok then return a, b, c, d end
 end
 
+local function read_method(api, name) return api and api[name] end
 local function method(api, name)
-    local ok, f = pcall(function() return api and api[name] end)
-    return ok and type(f) == 'function' and f or nil
+    local ok, fn = pcall(read_method, api, name)
+    return ok and type(fn) == 'function' and fn or nil
 end
 
-local function point(p)
-    if type(p) ~= 'table' and type(p) ~= 'userdata' then return nil end
-    local ok, x, y, z = pcall(function() return p.x, p.y, p.z end)
-    if ok and finite(x) and finite(y) and finite(z) then return { x, y, z } end
+local function read_xyz(p) return p.x, p.y, p.z end
+local function point(p, out)
+    local px, py, pz
+    if type(p) == 'table' then
+        px, py, pz = p.x, p.y, p.z
+    elseif type(p) == 'userdata' then
+        px, py, pz = call(read_xyz, p)
+    end
+    if not (finite(px) and finite(py) and finite(pz)) then return nil end
+    if not out then return { px, py, pz } end
+    out[1], out[2], out[3] = px, py, pz
+    return out
+end
+
+local AVATAR_RESOURCES = { '4d1c334d294dfa97', 'd0cf4d493ca08bed' }
+local EMPTY = {}
+
+local function clear_list(list)
+    for index = 1, #list do list[index] = nil end
+    return list
+end
+
+local function nearer_charge(first, second)
+    if first.d2 ~= second.d2 then return first.d2 < second.d2 end
+    return tostring(first.id) < tostring(second.id)
 end
 
 local function clamp(v, fallback, lo, hi)
@@ -282,7 +304,7 @@ function Module.new(E)
             return lu_unit
         end
         lu_stamp, lu_world, lu_avatar, lu_unit = now, world, avatar, nil
-        lu_units = {}
+        for unit in pairs(lu_units) do lu_units[unit] = nil end
         if not avatar or not session or not live(world) then return nil end
         if call(G.game_object_exists, session, avatar) ~= true
            or call(G.game_object_is_type, session, avatar, 'vvhx8ga') ~= true then
@@ -293,11 +315,11 @@ function Module.new(E)
         if not pos then return nil end
         local best, second, found = math.huge, math.huge, nil
         local vdist = method(V3, 'distance')
-        for _, resource in ipairs({ '4d1c334d294dfa97', 'd0cf4d493ca08bed' }) do
+        for _, resource in ipairs(AVATAR_RESOURCES) do
             local hash = call(method(E.IdString64, 'from_hex'), resource)
             local list = hash and checked('World.units_by_resource (local avatar)', W.units_by_resource, world, hash)
             local n = 0
-            for _, u in pairs(type(list) == 'table' and list or {}) do
+            for _, u in pairs(type(list) == 'table' and list or EMPTY) do
                 n = n + 1
                 if n > 8 then return nil end
                 lu_units[u] = true
@@ -438,18 +460,14 @@ function Module.new(E)
     local col_cache = {}
     shared.color_frame = 0
     local function cached_color(alpha, red, green, blue)
-        local key = red * 65536 + green * 256 + blue
-        local palette = col_cache[key]
-        if not palette then
-            palette = { frames = {} }
-            col_cache[key] = palette
-        end
         local quant = math.floor(clamp(alpha, 255, 0, 255) / 4 + 0.5)
-        if palette.frames[quant] ~= shared.color_frame then
-            palette[quant] = E.Color(math.min(255, quant * 4), red, green, blue)
-            palette.frames[quant] = shared.color_frame
+        local key = ((red * 256 + green) * 256 + blue) * 65 + quant
+        local color = col_cache[key]
+        if not color then
+            color = E.Color(math.min(255, quant * 4), red, green, blue)
+            col_cache[key] = color
         end
-        return palette[quant]
+        return color
     end
 
     local host = {
@@ -566,8 +584,21 @@ function Module.new(E)
         return nil, false
     end
 
+    local charge_list, charge_pool, seen_charges = {}, {}, {}
+    local function add_charge(id, px, py, pz, d2)
+        local index = #charge_list + 1
+        local row = charge_pool[index]
+        if not row then
+            row = { pos = {}, r = 7.0, inner = 3.0 }
+            charge_pool[index] = row
+        end
+        row.id, row.d2 = id, d2
+        row.pos[1], row.pos[2], row.pos[3] = px, py, pz
+        charge_list[index] = row
+    end
+
     local function c4_scan(session, player_pos, camera_pos, tower_ranges)
-        local out = {}
+        local out = clear_list(charge_list)
         local ref = player_pos or camera_pos
 
         -- Source 1 (Primary): Stingray World.units_by_resource (FRESH IdString64 every scan — never cached!)
@@ -581,7 +612,8 @@ function Module.new(E)
                 if type(list) ~= 'table' or next(list) == nil then
                     if tracked_any then c4_track = {}; tracked_any = false end
                 else
-                    local seen = {}
+                    local seen = seen_charges
+                    for unit in pairs(seen) do seen[unit] = nil end
                     local n_live = 0
                     for _, u in pairs(list) do
                         n_live = n_live + 1
@@ -677,7 +709,7 @@ function Module.new(E)
                     if st.stuck then
                         local d2 = ref and ((st.px - ref[1]) ^ 2 + (st.py - ref[2]) ^ 2) or 0
                         if d2 <= 140 * 140 then
-                            out[#out + 1] = { id = st.id, pos = { st.px, st.py, st.pz }, r = 7.0, inner = 3.0, d2 = d2 }
+                            add_charge(st.id, st.px, st.py, st.pz, d2)
                         end
                     end
                 end
@@ -706,7 +738,7 @@ function Module.new(E)
                     if not dup then
                         local d2 = ref and ((p[1] - ref[1]) ^ 2 + (p[2] - ref[2]) ^ 2) or 0
                         if d2 <= 140 * 140 then
-                            out[#out + 1] = { id = 'e' .. tostring(c.id), pos = { p[1], p[2], p[3] }, r = 7.0, inner = 3.0, d2 = d2 }
+                            add_charge('e' .. tostring(c.id), p[1], p[2], p[3], d2)
                         end
                     end
                 end
@@ -715,10 +747,7 @@ function Module.new(E)
 
         if #out == 0 then return nil end
         if #out > 1 then
-            table.sort(out, function(a, b)
-                if a.d2 ~= b.d2 then return a.d2 < b.d2 end
-                return tostring(a.id) < tostring(b.id)
-            end)
+            table.sort(out, nearer_charge)
             while #out > 24 do out[#out] = nil end
         end
         return out
@@ -770,24 +799,43 @@ function Module.new(E)
         battle_key, battle_time, battle_due = nil, nil, 0
     end
 
+    local function read_stratagem_catalog()
+        return D_ref and call(D_ref.stratagem_catalog)
+    end
+
+    local battle_opts = { enemy_appearance = 2, stratagem_catalog = read_stratagem_catalog }
+    local function battle_inner(elapsed, opts, tower_ranges, player_pos, camera_pos, c4_zones, silo_zones)
+        if not battle then
+            local bh = setmetatable({}, { __index = host })
+            battle = require('mods/minimal_hud/blast_battle')(bh)
+        end
+        battle_opts.strat, battle_opts.hazards = opts.strat == true, opts.hazards == true
+        battle_opts.ring_style, battle_opts.theme, battle_opts.glow = cur_ring_style, cur_theme, cur_glow
+        battle_opts.towers = battle_opts.hazards and tower_ranges and tower_ranges.zones(epoch, player_pos or camera_pos) or nil
+        battle_opts.tower_player, battle_opts.c4_player, battle_opts.silo_player = player_pos, player_pos, player_pos
+        battle_opts.c4_zones, battle_opts.silo_zones = c4_zones, silo_zones
+        battle_opts.c4_inner, battle_opts.silo_inner = opts.inner ~= false, opts.inner ~= false
+        battle.update(elapsed, battle_opts)
+    end
+
     local function battle_step(dt, opts, tower_ranges, player_pos, camera_pos, session)
         local c4_on = opts.nades == true and opts.nade_blast ~= false
         local silo_on = opts.strat == true or (opts.blast ~= false and gun_enabled('support', opts))
         if not (opts.strat == true or opts.hazards == true or c4_on or silo_on) then
-            c4_track = {}
+            if next(c4_track) then c4_track = {} end
             battle_stop()
             return
         end
         if now < battle_retry then return end
-        local key = tostring(opts.strat == true) .. '/' .. tostring(opts.hazards == true)
-            .. '/' .. tostring(c4_on) .. '/' .. tostring(silo_on)
+        local key = (opts.strat == true and 1 or 0) + (opts.hazards == true and 2 or 0)
+            + (c4_on and 4 or 0) + (silo_on and 8 or 0)
         if key ~= battle_key then
             battle_key = key
             battle_due = 0
         end
         if now + 1e-6 < battle_due then return end
         -- Enemy launch association needs a sample close to the barrel.
-        battle_due = now + (opts.hazards == true and (1 / 30) or (1 / 25))
+        battle_due = now + 1 / ((opts.load_level or 0) >= 1 and 15 or (opts.hazards == true and 30 or 25))
         local elapsed = battle_time and clamp(now - battle_time, dt, 0.001, 0.2) or dt
         battle_time = now
         local c4_zones = c4_on and c4_scan(session, player_pos, camera_pos, tower_ranges) or nil
@@ -798,29 +846,7 @@ function Module.new(E)
             if battle then battle_clear() end
             return
         end
-        local ok = pcall(function()
-            if not battle then
-                local bh = setmetatable({}, { __index = host })
-                battle = require('mods/minimal_hud/blast_battle')(bh)
-            end
-            battle.update(elapsed, {
-                strat = opts.strat == true,
-                hazards = opts.hazards == true,
-                enemy_appearance = 2,
-                ring_style = cur_ring_style,
-                stratagem_catalog = function() return D_ref and call(D_ref.stratagem_catalog) end,
-                theme = cur_theme,
-                glow = cur_glow,
-                towers = opts.hazards == true and tower_ranges and tower_ranges.zones(epoch, player_pos or camera_pos) or nil,
-                tower_player = player_pos,
-                c4_zones = c4_zones,
-                c4_player = player_pos,
-                c4_inner = opts.inner ~= false,
-                silo_zones = silo_zones,
-                silo_player = player_pos,
-                silo_inner = opts.inner ~= false,
-            })
-        end)
+        local ok = pcall(battle_inner, elapsed, opts, tower_ranges, player_pos, camera_pos, c4_zones, silo_zones)
         if not ok then
             battle_clear()
             battle_retry = now + 3
@@ -861,6 +887,7 @@ function Module.new(E)
         av_player, av_goid, av_next = nil, nil, 0
         lu_stamp, lu_world, lu_avatar, lu_unit, lu_units = nil, nil, nil, nil, {}
         c4_track, c4_next_id, c4_idle_next, last_c4_aim = {}, 0, 0, nil
+        seen_charges = {}
         c4_pos_schema = {}
         silo_present, silo_check_next, silo_remote_ent = false, 0, nil
         support_ent, support_preview, previous_support_preview = nil, nil, nil
@@ -958,6 +985,7 @@ function Module.new(E)
     -- Path 1: WM.bound -> core.mdl.hand_info (uses Network.object_info-gated wfield).
     -- Path 2: core.mdl.in_hand fallback (3D held unit + hand pose + WEAP.objs) —
     --         catches GP-20 Ultimatum, EAT-17, Grenadier Battlement, etc. even when WM doesn't bind!
+    local bound_weapon = {}
     local function resolve_held_weapon(I, session, peer, w_hub, wm, c, seated, b, silo, excluded_id)
         local wslot = w_hub and w_hub.slot or nil
         local wslot_num = wslot and SLOT_NUM[wslot] or nil
@@ -972,7 +1000,8 @@ function Module.new(E)
                 if cand.id == tid then wdef = cand; break end
             end
             if wdef and not wdef.none and core.mdl.still(session, b.id, wdef) then
-                h = core.mdl.hand_info(session, { goid = b.id, w = wdef })
+                bound_weapon.goid, bound_weapon.w = b.id, wdef
+                h = core.mdl.hand_info(session, bound_weapon)
                 -- Fallback mode override from WM.out if options field unavailable
                 if h and wdef.modes and not h.mode and wm.out then
                     local mname = wm.out.ammo or wm.out.mode
@@ -1100,9 +1129,330 @@ function Module.new(E)
     R.abandon = abandon
     R.shutdown = release
 
+    local cam_buf = { fov = math.rad(60) }
+    local tmp_cam, tmp_fwd, tmp_raw, tmp_imp = {}, {}, {}, {}
+    local raw_spare, raw_reserve = {}, {}
+    local function plausible(v, near, max_d, feet)
+        if not v or not feet then return false end
+        if v[3] < feet[3] - 0.25 or v[3] > feet[3] + 4 then return false end
+        return not near or (v[1] - near[1]) ^ 2 + (v[2] - near[2]) ^ 2 + (v[3] - near[3]) ^ 2 <= max_d * max_d
+    end
+
+    local function step_inner(w, ep, me, wm, D, opts, idle_hz, seat_context, tower_ranges, session, peer)
+        if not (W.create_line_object and W.destroy_line_object and L.add_line and L.reset and L.dispatch) then
+            hide(); R.status = 'NO LINEOBJ'; return
+        end
+        if not core then
+            world, epoch = w, ep
+            core = require('mods/minimal_hud/blast_core')(host)
+            core.mdl.new_world(ep or w, now)
+        end
+
+        local I = core.internals
+        local cfg = I.cfg
+        local dt = clamp(now - prev_t, 1 / 60, 0.001, 0.1)
+        prev_t = now
+
+        local aim = opts.aim or (type(D) == 'table' and call(D.aim) or nil)
+        local player = me or (type(D) == 'table' and call(D.player)) or nil
+        active_aim, current_camera = aim, nil
+        local cam = type(aim) == 'table' and aim.frozen ~= true and point(aim.camera, tmp_cam)
+        local f = cam and point(aim.forward, tmp_fwd)
+        local fl = f and math.sqrt(f[1] * f[1] + f[2] * f[2] + f[3] * f[3])
+        if fl and fl >= 0.001 then
+            cam_buf.x, cam_buf.y, cam_buf.z = cam[1], cam[2], cam[3]
+            cam_buf.fx, cam_buf.fy, cam_buf.fz = f[1] / fl, f[2] / fl, f[3] / fl
+            current_camera = cam_buf
+        end
+
+        if type(aim) == 'table' and aim.frozen == true then
+            if R.status ~= 'FROZEN' then battle_clear() end
+            hide(); R.status = 'FROZEN'; return
+        end
+        local p = point(type(player) == 'table' and player.position or nil)
+        if type(player) == 'table' and tower_ranges and type(tower_ranges.check_silo_rounds) == 'function' then
+            local wh_now = type(player.weapon) == 'table' and player.weapon or nil
+            local sup_ent = type(player.loadout) == 'table' and type(player.loadout.support) == 'table'
+                and player.loadout.support.entity or nil
+            tower_ranges.check_silo_rounds(epoch, now, wh_now and wh_now.entity or nil, wh_now and wh_now.rounds or nil, sup_ent)
+        end
+        battle_step(dt, opts, tower_ranges, p, cam, session)
+
+        if type(player) ~= 'table' or player.alive == false then
+            hide(); R.status = 'WAIT PLAYER'; return
+        end
+
+        I.S.frame = I.S.frame + 1
+        cfg.len = clamp(opts.length, 350, 100, 500)
+        cfg.arc_look = math.floor(clamp(opts.arc_style, 1, 1, 2))
+        cfg.arc_alpha = clamp(opts.arc_alpha, 100, 5, 100)
+        cfg.arc_width = clamp(opts.arc_width, 100, 25, 300)
+        cfg.memory = opts.blast ~= false
+        cfg.core = opts.inner ~= false
+        cfg.ring = opts.landing == false and 4 or 1
+        cfg.speed = 3
+        cfg.arc = true
+        cfg.show_arc = opts.arc ~= false
+        cfg.backup = opts.blast ~= false
+        cfg.style = shared.style
+        local opt_key = (opts.landing ~= false and 1 or 0) + (opts.first_person ~= false and 2 or 0)
+        if opt_key ~= last_opt_key then
+            last_opt_key = opt_key
+            core.mdl.apply_options({
+                oval_mode = 1,
+                landing = opts.landing ~= false,
+                first_person = opts.first_person ~= false,
+                aim_by = 2,
+            })
+        end
+
+        if p then
+            I.ME.x, I.ME.y, I.ME.z = p[1], p[2], p[3]
+            I.ME.net = p
+        end
+
+        local B = battle and battle.internals
+        local bg_active = B and (opts.strat == true or opts.hazards == true)
+            and (next(B.Track.items) ~= nil or next(B.Enemy.items) ~= nil
+                 or #B.Net.balls > 0 or #B.Net.hellbombs > 0 or #B.Mission.rigs > 0)
+
+        local c = current_camera
+        if not c then
+            if bg_active then I.MAP.step(now) end
+            hide(); R.status = 'WAIT CAM'; return
+        end
+
+        -- A machine gun or an exosuit cockpit cannot use a handheld weapon's preview.
+        -- Battle's separate impact warnings have already updated above.
+        if seat_context == 'blocked' then
+            if bg_active then I.MAP.step(now) end
+            hide()
+            R.weapon_key, R.charge_from = nil, nil
+            R.status = 'MOUNTED'
+            return
+        end
+
+        core.mdl.vel_note(now)
+        if tmp_raw == I.GM.last or tmp_raw == I.XH.last then
+            if raw_spare == I.GM.last or raw_spare == I.XH.last then
+                tmp_raw, raw_reserve = raw_reserve, tmp_raw
+            else
+                tmp_raw, raw_spare = raw_spare, tmp_raw
+            end
+        end
+        local raw = aim.camera_hit == true and point(aim.camera_point, tmp_raw) or nil
+        core.mdl.gm_sample(now, raw)
+        I.LIP.note(now, raw)
+
+        local held = type(player.weapon) == 'table' and player.weapon or nil
+        local slot, held_ent = held and held.slot, held and held.entity
+        if not seat_context and aim.aiming == true and slot == 'support' and held_ent ~= nil
+           and aim.avatar == player.entity and aim.weapon ~= nil and aim.weapon ~= held_ent then
+            if bg_active then I.MAP.step(now) end
+            hide(); R.status = 'SWITCHING'; return
+        end
+        if idle_hz and not aim.aiming and slot ~= 'held_item' and slot ~= 'slot_0c'
+           and slot ~= 'slot_1c' and slot ~= 'slot_20'
+           and R.status == 'IDLE' and now < next_idle then
+            if bg_active then I.MAP.step(now) end
+            return
+        end
+        next_idle = idle_hz and now + 1 / idle_hz or 0
+        local avatar = resolve_avatar(session)
+        I.ME.unit = resolve_local_unit(session, avatar)
+        if I.WEAP.avatar ~= avatar then I.GUN.u, I.GUN.at = nil, 0 end
+        I.WEAP.avatar = avatar
+        local binding = held_binding(wm, held)
+        local want_allies = scope.hosting and aim.aiming == true and slot == 'support'
+            and not binding and gun_enabled('support', opts)
+        if avatar or opts.nades == true then core.mdl.scan_weapons(now, session, peer, want_allies) end
+        clear_queue()
+
+        local silo, pending_silo
+        if not seat_context and aim.aiming == true and slot == 'support' then
+            if held_ent ~= nil and support_ent ~= held_ent then
+                previous_support_preview = support_preview or previous_support_preview
+                support_ent, support_preview = held_ent, nil
+            end
+            silo, pending_silo = resolve_silo(I, held, binding, D, tower_ranges)
+        end
+
+        -- 1. Throwables (Grenades / Throwing Knives / C4 / Stratagem Balls)
+        cfg.memory = opts.nade_blast ~= false
+        cfg.backup = opts.nade_blast ~= false
+        local holding_silo = silo ~= nil or (silo_remote_ent ~= nil and held_ent == silo_remote_ent)
+        local thrown, hth = core.mdl.throw_step(
+            now, c, raw, dt, avatar,
+            opts.nades == true,
+            opts.ball_arc == true,
+            aim.aiming == true,
+            holding_silo
+        )
+        if thrown then
+            is_hidden = false
+            R.weapon_key = 'THROW:' .. tostring(hth and hth.w and hth.w.name or '')
+            I.MAP.step(now)
+            local sh = I.SM
+            local center = sh and sh.p
+            -- Record latest C4 predicted landing spot for Tier-2 stuck-C4 fallback (used ONLY if GameSession has no live Vector3!)
+            if hth and hth.w and hth.w.name == 'C4' then
+                local lp = center or (I.AIM and I.AIM.L and I.AIM.L.p)
+                if lp and finite(lp[1]) and finite(lp[2]) and finite(lp[3]) then
+                    last_c4_aim = { pos = { lp[1], lp[2], lp[3] }, at = now, from = p and { p[1], p[2], p[3] } or nil, used = false }
+                end
+            end
+            local rr = sh and (sh.faint or (hth and hth.faint))
+            local actual = I.C.faint and I.C.faint.out == true
+            if cfg.memory and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
+                local pal = arc_palette(I.SM.red == true)
+                circle_3d(center, rr, cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3]))
+                if cfg.core and hth and hth.solid and hth.solid > 0 and hth.solid < 0.7 * rr then
+                    circle_3d(center, hth.solid, cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3]))
+                end
+            end
+            flush()
+            R.line_count = queue_n
+            R.status = 'THROW'
+            return
+        end
+
+        -- 2. Handheld and positively identified seat weapons.
+        cfg.memory = opts.blast ~= false
+        cfg.backup = opts.blast ~= false
+        if aim.aiming ~= true then
+            if bg_active then I.MAP.step(now) end
+            hide(); R.status = 'IDLE'; return
+        end
+        is_hidden = false
+
+        -- A lingering hand pose or nearby model cannot bind the previous support weapon to the new entity.
+        local excluded_id = pending_silo and previous_support_preview or nil
+        local gun_cand, eff_slot, reloading = resolve_held_weapon(I, session, peer, held, wm, c,
+            seat_context == 'seat', binding, silo, excluded_id)
+        local map_active = (gun_cand ~= nil and not gun_cand.guided and not gun_cand.w.silo_remote) or bg_active
+        if map_active then I.MAP.step(now) end
+
+        if not gun_cand or not gun_enabled(eff_slot, opts) then
+            hide(); R.status = 'IDLE'; return
+        end
+        if eff_slot == 'support' and (tonumber(opts.support_mode) or 1) == 1 and not gun_cand.explosive then
+            hide(); R.status = 'NON-EXPLOSIVE'; return
+        end
+        if gun_cand.guided then
+            hide(); R.status = 'GUIDED'; return
+        end
+        if reloading and gun_cand.w.kneel then
+            hide(); R.status = 'RELOADING'; return
+        end
+
+        local wkey = tostring(gun_cand.goid or '') .. '/' .. tostring(gun_cand.w.id) .. '/' .. tostring(gun_cand.mode or '')
+        if not seat_context and slot == 'support' and held_ent ~= nil then support_preview = gun_cand.w.id end
+        if R.weapon_key ~= wkey then
+            call(I.park_all)
+            R.weapon_key = wkey
+            I.GUN.u, I.GUN.at = nil, 0
+            R.charge_from = nil
+        end
+
+        local hp = core.mdl.hand()
+        local feet = p
+        if not plausible(hp, feet, 4, feet) then
+            -- Fallback hand origin if bone unavailable in first-person transition
+            if feet then hp = { feet[1], feet[2], feet[3] + 1.42 } else hide(); return end
+        end
+        if I.GUN.u ~= nil and call(U.alive, I.GUN.u) ~= true then
+            I.GUN.u, I.GUN.at = nil, 0
+        end
+        local muzzle = call(I.GUN.muzzle, gun_cand.w, hp, now)
+        if muzzle and not plausible(muzzle, hp, 2.5, feet) then
+            muzzle = nil
+            I.GUN.u, I.GUN.at = nil, 0
+        end
+        local from = muzzle or hp
+        I.AIM.from, I.AIM.exact = from, muzzle ~= nil
+        I.AIM.cam_d = math.sqrt((hp[1] - c.x) ^ 2 + (hp[2] - c.y) ^ 2 + (hp[3] - c.z) ^ 2)
+        I.AIM.near_at = I.AIM.cam_d < I.GUN.first and (I.AIM.near_at or now) or nil
+        I.AIM.first = I.AIM.near_at ~= nil and now - I.AIM.near_at >= I.GUN.first_hold
+
+        local x = I.XH.aim(c, raw, not raw, now, true)
+        I.XH.last = raw
+        I.XC.wmode = false
+        I.XC.raw = nil
+        if session and avatar then call(I.crosshair, now, session, c) end
+        local ax, lx, kept = x, x, I.XH.kept
+        if not gun_cand.w.seat then
+            local wa, wl, wk = I.XC.weapon(c, now)
+            if wa then ax, lx, kept, I.XC.wmode = wa, wl, wk, true end
+        end
+
+        local pts, landing
+        if gun_cand.w.silo_remote then
+            local tp = nil
+            if aim.avatar == player.entity and player.weapon
+               and aim.weapon and aim.weapon == player.weapon.entity then
+                local imp = point(aim.impact, tmp_imp)
+                if imp and (imp[1] ~= 0 or imp[2] ~= 0 or imp[3] ~= 0) then
+                    local idx, idy, idz = imp[1] - from[1], imp[2] - from[2], imp[3] - from[3]
+                    local id2 = idx * idx + idy * idy + idz * idz
+                    if id2 >= 0.25 and id2 <= 650 * 650 then tp = imp end
+                end
+            end
+            if not tp then tp = raw end
+            if not tp then
+                hide(); R.status = 'SILO SKY'; return
+            end
+            local dx, dy, dz = tp[1] - from[1], tp[2] - from[2], tp[3] - from[3]
+            local d_tp = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if not finite(d_tp) or d_tp > 650 then
+                hide(); R.status = 'SILO FAR'; return
+            end
+            pts = { { from[1], from[2], from[3], 0, 0 }, { tp[1], tp[2], tp[3], d_tp / 500, d_tp } }
+            landing = { p = { tp[1], tp[2], tp[3], d_tp / 500, d_tp }, how = 'impact', armed = true }
+            if tower_ranges and type(tower_ranges.note_silo_aim) == 'function' then
+                local wh = type(player) == 'table' and type(player.weapon) == 'table' and player.weapon or nil
+                local trig = host.mouse_down and host.mouse_down('left') == true or false
+                tower_ranges.note_silo_aim(epoch, now, tp, wh and wh.entity or nil, wh and wh.rounds or nil, trig)
+            end
+        else
+            local ends
+            pts, ends = I.arc(c, from, gun_cand.b, ax, cfg.len, core.mdl.my_velocity(), muzzle ~= nil)
+            local impact
+            if gun_cand.w.ring_only and aim.avatar == player.entity and player.weapon
+               and aim.weapon and aim.weapon == player.weapon.entity then
+                impact = point(aim.impact, tmp_imp)
+            end
+            landing = I.landing(pts, ends, lx, c, now, gun_cand, impact)
+            landing.kept = kept
+        end
+        I.AIM.pts, I.AIM.L = pts, landing
+
+        clear_queue()
+        core.mdl.show(gun_cand, landing, pts, c, now, dt, false)
+
+        -- Far-distance theme-colored 3D fallback ring beyond game decal LOD cutoff
+        local sh = I.SM
+        local center = sh and sh.p
+        local rr = sh and (sh.faint or gun_cand.faint)
+        local actual = I.C.faint and I.C.faint.out == true
+        if cfg.memory and (not gun_cand.w.per or gun_cand.w.per.circle)
+           and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
+            local pal = arc_palette(I.SM.red == true)
+            local col_o = cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3])
+            circle_3d(center, rr, col_o)
+            if cfg.core and gun_cand.solid and gun_cand.solid < 0.7 * rr then
+                local col_i = cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3])
+                circle_3d(center, gun_cand.solid, col_i)
+            end
+        end
+
+        flush()
+        R.line_count = queue_n
+        R.status = 'DRAWING'
+    end
+
     function R.step(t, mission, me, wm, D, opts, theme_id, idle_hz, trace, seat_context, tower_ranges)
         now, crash_call = t, trace
-        opts = opts or {}
+        opts = opts or EMPTY
         if type(D) == 'table' then D_ref = D end
         if not mission or mission.in_mission ~= true then
             abandon(); R.status = 'NO MISSION'; return
@@ -1161,315 +1511,8 @@ function Module.new(E)
         R.session = session
         update_stats(opts.net_stats == true, changed)
 
-        local ok = pcall(function()
-            if not (W.create_line_object and W.destroy_line_object and L.add_line and L.reset and L.dispatch) then
-                hide(); R.status = 'NO LINEOBJ'; return
-            end
-            if not core then
-                world, epoch = w, ep
-                core = require('mods/minimal_hud/blast_core')(host)
-                core.mdl.new_world(ep or w, now)
-            end
-
-            local I = core.internals
-            local cfg = I.cfg
-            local dt = clamp(now - prev_t, 1 / 60, 0.001, 0.1)
-            prev_t = now
-
-            local aim = type(D) == 'table' and call(D.aim) or nil
-            local player = me or (type(D) == 'table' and call(D.player)) or nil
-            active_aim, current_camera = aim, nil
-            local cam = type(aim) == 'table' and aim.frozen ~= true and point(aim.camera)
-            local f = cam and point(aim.forward)
-            local fl = f and math.sqrt(f[1] * f[1] + f[2] * f[2] + f[3] * f[3])
-            if fl and fl >= 0.001 then
-                current_camera = { x = cam[1], y = cam[2], z = cam[3], fx = f[1] / fl, fy = f[2] / fl, fz = f[3] / fl, fov = math.rad(60) }
-            end
-
-            if type(aim) == 'table' and aim.frozen == true then
-                if R.status ~= 'FROZEN' then battle_clear() end
-                hide(); R.status = 'FROZEN'; return
-            end
-            local p = point(type(player) == 'table' and player.position or nil)
-            if type(player) == 'table' and tower_ranges and type(tower_ranges.check_silo_rounds) == 'function' then
-                local wh_now = type(player.weapon) == 'table' and player.weapon or nil
-                local sup_ent = type(player.loadout) == 'table' and type(player.loadout.support) == 'table'
-                    and player.loadout.support.entity or nil
-                tower_ranges.check_silo_rounds(epoch, now, wh_now and wh_now.entity or nil, wh_now and wh_now.rounds or nil, sup_ent)
-            end
-            battle_step(dt, opts, tower_ranges, p, cam, session)
-
-            if type(player) ~= 'table' or player.alive == false then
-                hide(); R.status = 'WAIT PLAYER'; return
-            end
-
-            I.S.frame = I.S.frame + 1
-            cfg.len = clamp(opts.length, 350, 100, 500)
-            cfg.arc_look = math.floor(clamp(opts.arc_style, 1, 1, 2))
-            cfg.arc_alpha = clamp(opts.arc_alpha, 100, 5, 100)
-            cfg.arc_width = clamp(opts.arc_width, 100, 25, 300)
-            cfg.memory = opts.blast ~= false
-            cfg.core = opts.inner ~= false
-            cfg.ring = opts.landing == false and 4 or 1
-            cfg.speed = 3
-            cfg.arc = true
-            cfg.show_arc = opts.arc ~= false
-            cfg.backup = opts.blast ~= false
-            cfg.style = shared.style
-            local opt_key = tostring(opts.landing ~= false) .. '/' .. tostring(opts.first_person ~= false)
-            if opt_key ~= last_opt_key then
-                last_opt_key = opt_key
-                core.mdl.apply_options({
-                    oval_mode = 1,
-                    landing = opts.landing ~= false,
-                    first_person = opts.first_person ~= false,
-                    aim_by = 2,
-                })
-            end
-
-            if p then
-                I.ME.x, I.ME.y, I.ME.z = p[1], p[2], p[3]
-                I.ME.net = p
-            end
-
-            local B = battle and battle.internals
-            local bg_active = B and (opts.strat == true or opts.hazards == true)
-                and (next(B.Track.items) ~= nil or next(B.Enemy.items) ~= nil
-                     or #B.Net.balls > 0 or #B.Net.hellbombs > 0 or #B.Mission.rigs > 0)
-
-            local c = current_camera
-            if not c then
-                if bg_active then I.MAP.step(now) end
-                hide(); R.status = 'WAIT CAM'; return
-            end
-
-            -- A machine gun or an exosuit cockpit cannot use a handheld weapon's preview.
-            -- Battle's separate impact warnings have already updated above.
-            if seat_context == 'blocked' then
-                if bg_active then I.MAP.step(now) end
-                hide()
-                R.weapon_key, R.charge_from = nil, nil
-                R.status = 'MOUNTED'
-                return
-            end
-
-            core.mdl.vel_note(now)
-            local raw = aim.camera_hit == true and point(aim.camera_point) or nil
-            core.mdl.gm_sample(now, raw)
-            I.LIP.note(now, raw)
-
-            local held = type(player.weapon) == 'table' and player.weapon or nil
-            local slot, held_ent = held and held.slot, held and held.entity
-            if not seat_context and aim.aiming == true and slot == 'support' and held_ent ~= nil
-               and aim.avatar == player.entity and aim.weapon ~= nil and aim.weapon ~= held_ent then
-                if bg_active then I.MAP.step(now) end
-                hide(); R.status = 'SWITCHING'; return
-            end
-            if idle_hz and not aim.aiming and slot ~= 'held_item' and slot ~= 'slot_0c'
-               and slot ~= 'slot_1c' and slot ~= 'slot_20'
-               and R.status == 'IDLE' and now < next_idle then
-                if bg_active then I.MAP.step(now) end
-                return
-            end
-            next_idle = idle_hz and now + 1 / idle_hz or 0
-            local avatar = resolve_avatar(session)
-            I.ME.unit = resolve_local_unit(session, avatar)
-            if I.WEAP.avatar ~= avatar then I.GUN.u, I.GUN.at = nil, 0 end
-            I.WEAP.avatar = avatar
-            local binding = held_binding(wm, held)
-            local want_allies = scope.hosting and aim.aiming == true and slot == 'support'
-                and not binding and gun_enabled('support', opts)
-            if avatar or opts.nades == true then core.mdl.scan_weapons(now, session, peer, want_allies) end
-            clear_queue()
-
-            local silo, pending_silo
-            if not seat_context and aim.aiming == true and slot == 'support' then
-                if held_ent ~= nil and support_ent ~= held_ent then
-                    previous_support_preview = support_preview or previous_support_preview
-                    support_ent, support_preview = held_ent, nil
-                end
-                silo, pending_silo = resolve_silo(I, held, binding, D, tower_ranges)
-            end
-
-            -- 1. Throwables (Grenades / Throwing Knives / C4 / Stratagem Balls)
-            cfg.memory = opts.nade_blast ~= false
-            cfg.backup = opts.nade_blast ~= false
-            local holding_silo = silo ~= nil or (silo_remote_ent ~= nil and held_ent == silo_remote_ent)
-            local thrown, hth = core.mdl.throw_step(
-                now, c, raw, dt, avatar,
-                opts.nades == true,
-                opts.ball_arc == true,
-                aim.aiming == true,
-                holding_silo
-            )
-            if thrown then
-                is_hidden = false
-                R.weapon_key = 'THROW:' .. tostring(hth and hth.w and hth.w.name or '')
-                I.MAP.step(now)
-                local sh = I.SM
-                local center = sh and sh.p
-                -- Record latest C4 predicted landing spot for Tier-2 stuck-C4 fallback (used ONLY if GameSession has no live Vector3!)
-                if hth and hth.w and hth.w.name == 'C4' then
-                    local lp = center or (I.AIM and I.AIM.L and I.AIM.L.p)
-                    if lp and finite(lp[1]) and finite(lp[2]) and finite(lp[3]) then
-                        last_c4_aim = { pos = { lp[1], lp[2], lp[3] }, at = now, from = p and { p[1], p[2], p[3] } or nil, used = false }
-                    end
-                end
-                local rr = sh and (sh.faint or (hth and hth.faint))
-                local actual = I.C.faint and I.C.faint.out == true
-                if cfg.memory and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
-                    local pal = arc_palette(I.SM.red == true)
-                    circle_3d(center, rr, cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3]))
-                    if cfg.core and hth and hth.solid and hth.solid > 0 and hth.solid < 0.7 * rr then
-                        circle_3d(center, hth.solid, cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3]))
-                    end
-                end
-                flush()
-                R.line_count = queue_n
-                R.status = 'THROW'
-                return
-            end
-
-            -- 2. Handheld and positively identified seat weapons.
-            cfg.memory = opts.blast ~= false
-            cfg.backup = opts.blast ~= false
-            if aim.aiming ~= true then
-                if bg_active then I.MAP.step(now) end
-                hide(); R.status = 'IDLE'; return
-            end
-            is_hidden = false
-
-            -- A lingering hand pose or nearby model cannot bind the previous support weapon to the new entity.
-            local excluded_id = pending_silo and previous_support_preview or nil
-            local gun_cand, eff_slot, reloading = resolve_held_weapon(I, session, peer, held, wm, c,
-                seat_context == 'seat', binding, silo, excluded_id)
-            local map_active = (gun_cand ~= nil and not gun_cand.guided and not gun_cand.w.silo_remote) or bg_active
-            if map_active then I.MAP.step(now) end
-
-            if not gun_cand or not gun_enabled(eff_slot, opts) then
-                hide(); R.status = 'IDLE'; return
-            end
-            if eff_slot == 'support' and (tonumber(opts.support_mode) or 1) == 1 and not gun_cand.explosive then
-                hide(); R.status = 'NON-EXPLOSIVE'; return
-            end
-            if gun_cand.guided then
-                hide(); R.status = 'GUIDED'; return
-            end
-            if reloading and gun_cand.w.kneel then
-                hide(); R.status = 'RELOADING'; return
-            end
-
-            local wkey = tostring(gun_cand.goid or '') .. '/' .. tostring(gun_cand.w.id) .. '/' .. tostring(gun_cand.mode or '')
-            if not seat_context and slot == 'support' and held_ent ~= nil then support_preview = gun_cand.w.id end
-            if R.weapon_key ~= wkey then
-                call(I.park_all)
-                R.weapon_key = wkey
-                I.GUN.u, I.GUN.at = nil, 0
-                R.charge_from = nil
-            end
-
-            local hp = core.mdl.hand()
-            local feet = p
-            local function plausible(v, near, max_d)
-                if not v or not feet then return false end
-                if v[3] < feet[3] - 0.25 or v[3] > feet[3] + 4 then return false end
-                if near and (v[1] - near[1]) ^ 2 + (v[2] - near[2]) ^ 2 + (v[3] - near[3]) ^ 2 > max_d * max_d then
-                    return false
-                end
-                return true
-            end
-            if not plausible(hp, feet, 4) then
-                -- Fallback hand origin if bone unavailable in first-person transition
-                if feet then hp = { feet[1], feet[2], feet[3] + 1.42 } else hide(); return end
-            end
-            -- Resolve a weapon unit from the live resource list before reading its muzzle.
-            I.GUN.u, I.GUN.at = nil, 0
-            local muzzle = call(I.GUN.muzzle, gun_cand.w, hp, now)
-            if muzzle and not plausible(muzzle, hp, 2.5) then
-                muzzle = nil
-                I.GUN.at = 0
-            end
-            local from = muzzle or hp
-            I.AIM.from, I.AIM.exact = from, muzzle ~= nil
-            I.AIM.cam_d = math.sqrt((hp[1] - c.x) ^ 2 + (hp[2] - c.y) ^ 2 + (hp[3] - c.z) ^ 2)
-            I.AIM.near_at = I.AIM.cam_d < I.GUN.first and (I.AIM.near_at or now) or nil
-            I.AIM.first = I.AIM.near_at ~= nil and now - I.AIM.near_at >= I.GUN.first_hold
-
-            local x = I.XH.aim(c, raw, not raw, now, true)
-            I.XH.last = raw
-            I.XC.wmode = false
-            I.XC.raw = nil
-            if session and avatar then call(I.crosshair, now, session, c) end
-            local ax, lx, kept = x, x, I.XH.kept
-            if not gun_cand.w.seat then
-                local wa, wl, wk = I.XC.weapon(c, now)
-                if wa then ax, lx, kept, I.XC.wmode = wa, wl, wk, true end
-            end
-
-            local pts, landing
-            if gun_cand.w.silo_remote then
-                local tp = nil
-                if aim.avatar == player.entity and player.weapon
-                   and aim.weapon and aim.weapon == player.weapon.entity then
-                    local imp = point(aim.impact)
-                    if imp and (imp[1] ~= 0 or imp[2] ~= 0 or imp[3] ~= 0) then
-                        local idx, idy, idz = imp[1] - from[1], imp[2] - from[2], imp[3] - from[3]
-                        local id2 = idx * idx + idy * idy + idz * idz
-                        if id2 >= 0.25 and id2 <= 650 * 650 then tp = imp end
-                    end
-                end
-                if not tp then tp = raw end
-                if not tp then
-                    hide(); R.status = 'SILO SKY'; return
-                end
-                local dx, dy, dz = tp[1] - from[1], tp[2] - from[2], tp[3] - from[3]
-                local d_tp = math.sqrt(dx * dx + dy * dy + dz * dz)
-                if not finite(d_tp) or d_tp > 650 then
-                    hide(); R.status = 'SILO FAR'; return
-                end
-                pts = { { from[1], from[2], from[3], 0, 0 }, { tp[1], tp[2], tp[3], d_tp / 500, d_tp } }
-                landing = { p = { tp[1], tp[2], tp[3], d_tp / 500, d_tp }, how = 'impact', armed = true }
-                if tower_ranges and type(tower_ranges.note_silo_aim) == 'function' then
-                    local wh = type(player) == 'table' and type(player.weapon) == 'table' and player.weapon or nil
-                    local trig = host.mouse_down and host.mouse_down('left') == true or false
-                    tower_ranges.note_silo_aim(epoch, now, tp, wh and wh.entity or nil, wh and wh.rounds or nil, trig)
-                end
-            else
-                local ends
-                pts, ends = I.arc(c, from, gun_cand.b, ax, cfg.len, core.mdl.my_velocity(), muzzle ~= nil)
-                local impact
-                if gun_cand.w.ring_only and aim.avatar == player.entity and player.weapon
-                   and aim.weapon and aim.weapon == player.weapon.entity then
-                    impact = point(aim.impact)
-                end
-                landing = I.landing(pts, ends, lx, c, now, gun_cand, impact)
-                landing.kept = kept
-            end
-            I.AIM.pts, I.AIM.L = pts, landing
-
-            clear_queue()
-            core.mdl.show(gun_cand, landing, pts, c, now, dt, false)
-
-            -- Far-distance theme-colored 3D fallback ring beyond game decal LOD cutoff
-            local sh = I.SM
-            local center = sh and sh.p
-            local rr = sh and (sh.faint or gun_cand.faint)
-            local actual = I.C.faint and I.C.faint.out == true
-            if cfg.memory and (not gun_cand.w.per or gun_cand.w.per.circle)
-               and center and finite(rr) and rr > 0 and (not actual or I.SM.far) then
-                local pal = arc_palette(I.SM.red == true)
-                local col_o = cached_color(I.SM.red and 225 or 195, pal.p[1], pal.p[2], pal.p[3])
-                circle_3d(center, rr, col_o)
-                if cfg.core and gun_cand.solid and gun_cand.solid < 0.7 * rr then
-                    local col_i = cached_color(I.SM.red and 240 or 210, pal.s[1], pal.s[2], pal.s[3])
-                    circle_3d(center, gun_cand.solid, col_i)
-                end
-            end
-
-            flush()
-            R.line_count = queue_n
-            R.status = 'DRAWING'
-        end)
+        local ok = pcall(step_inner, w, ep, me, wm, D, opts, idle_hz, seat_context, tower_ranges, session, peer)
+        for key in pairs(col_cache) do col_cache[key] = nil end
         if not ok then
             call(release)
             world, epoch = w, ep
@@ -1490,6 +1533,7 @@ function Module.new_towers()
     local R = {}
     local epoch, entries, calls = nil, {}, {}
     local c4_entries, silo_seen = {}, false
+    local charge_entries, silo_rows, tower_candidates, tower_rows = {}, {}, {}, {}
     local silo_pods, silo_strikes, silo_next_id, silo_aim, silo_wall = {}, {}, 0, nil, nil
     local SILO_FLASH, SILO_OUTER, SILO_INNER = 0.6, 25.0, 10.0
 
@@ -1524,6 +1568,8 @@ function Module.new_towers()
     end
 
     function R.reset()
+        clear_list(charge_entries); clear_list(silo_rows)
+        clear_list(tower_candidates); clear_list(tower_rows)
         epoch, entries, calls = nil, {}, {}
         c4_entries, silo_seen = {}, false
         silo_pods, silo_strikes, silo_next_id, silo_aim, silo_wall = {}, {}, 0, nil, nil
@@ -1532,8 +1578,8 @@ function Module.new_towers()
     local function sync(mission)
         if not finite(mission) or (epoch and mission < epoch) then return false end
         if mission ~= epoch then
-            epoch, entries, calls, c4_entries, silo_seen = mission, {}, {}, {}, false
-            silo_pods, silo_strikes, silo_next_id, silo_aim, silo_wall = {}, {}, 0, nil, nil
+            R.reset()
+            epoch = mission
         end
         return true
     end
@@ -1751,41 +1797,36 @@ function Module.new_towers()
         end
     end
 
+    local function earlier_silo(first, second) return first.id < second.id end
+
     function R.silo_list(mission, now_t, player_pos, camera_pos)
         if not sync(mission) or not finite(now_t) then return nil end
         silo_wall = now_t
+        local out = clear_list(silo_rows)
         if next(silo_strikes) == nil then return nil end
         local ref = camera_pos or player_pos
-        local out = {}
         for id, st in pairs(silo_strikes) do
             if st.born == nil then
                 st.born = now_t
                 st.ends = now_t + st.total
             end
             if st.detonated_at == true then st.detonated_at = now_t end
-            if st.detonated_at then
-                if now_t - st.detonated_at > SILO_FLASH then
-                    silo_strikes[id] = nil
-                else
-                    local d2 = ref and ((st.pos[1] - ref[1]) ^ 2 + (st.pos[2] - ref[2]) ^ 2) or 0
-                    out[#out + 1] = {
-                        id = st.id, pos = st.pos, r = st.r, inner = st.inner,
-                        left = 0, total = st.total, flash = true, far = d2 > 75 * 75,
-                    }
-                end
-            elseif now_t - st.born > math.max(st.total + 4.5, 12.0) then
+            if (st.detonated_at and now_t - st.detonated_at > SILO_FLASH)
+               or (not st.detonated_at and now_t - st.born > math.max(st.total + 4.5, 12.0)) then
                 silo_strikes[id] = nil
             else
                 local d2 = ref and ((st.pos[1] - ref[1]) ^ 2 + (st.pos[2] - ref[2]) ^ 2) or 0
-                out[#out + 1] = {
-                    id = st.id, pos = st.pos, r = st.r, inner = st.inner,
-                    flash = false, far = d2 > 75 * 75,
-                }
+                local row = st.row
+                if not row then row = { id = st.id }; st.row = row end
+                row.pos, row.r, row.inner = st.pos, st.r, st.inner
+                row.flash, row.far = not not st.detonated_at, d2 > 75 * 75
+                row.left, row.total = row.flash and 0 or nil, row.flash and st.total or nil
+                out[#out + 1] = row
             end
         end
         if #out == 0 then return nil end
         if #out > 1 then
-            table.sort(out, function(a, b) return a.id < b.id end)
+            table.sort(out, earlier_silo)
         end
         return out
     end
@@ -1829,8 +1870,8 @@ function Module.new_towers()
 
     function R.c4_list(mission, now_t, player_pos, session, read_live_pos, last_aim)
         if not sync(mission) then return nil end
+        local out = clear_list(charge_entries)
         if next(c4_entries) == nil then return nil end
-        local out = {}
         for id, st in pairs(c4_entries) do
             local ent = st.entity
             local gone = (ent and type(ent.is_valid) == 'function' and call(ent.is_valid, ent) == false)
@@ -2011,9 +2052,14 @@ function Module.new_towers()
         end
     end
 
+    local function newer_tower(first, second)
+        if first.born ~= second.born then return first.born > second.born end
+        return first.id < second.id
+    end
+
     function R.zones(mission, center)
         if not sync(mission) or not center then return nil end
-        local candidates = {}
+        local candidates = clear_list(tower_candidates)
         for id, row in pairs(entries) do
             local p, ent = row.pos, row.entity
             if ent and call(ent.is_valid, ent) == false then
@@ -2022,11 +2068,8 @@ function Module.new_towers()
                 candidates[#candidates+1] = row
             end
         end
-        table.sort(candidates, function(a,b)
-            if a.born ~= b.born then return a.born > b.born end
-            return a.id < b.id
-        end)
-        local out = {}
+        if #candidates > 1 then table.sort(candidates, newer_tower) end
+        local out = clear_list(tower_rows)
         for _, row in ipairs(candidates) do
             local duplicate = false
             for i, old in ipairs(out) do
@@ -2150,7 +2193,8 @@ function Module.create_controller(E)
         sync_subs(active == true)
         local wm = wpn_ctrl and type(wpn_ctrl.get_wm) == 'function' and wpn_ctrl.get_wm() or nil
         local sctx = active and seat_mode(me, veh_ctrl) or nil
-        inst.step(t, mission, me, wm, D, opts, opts and opts.color or 1, 12, nil, sctx, towers)
+        local idle_hz = (opts and opts.load_level or 0) >= 1 and 6 or 12
+        inst.step(t, mission, me, wm, D, opts, opts and opts.color or 1, idle_hz, nil, sctx, towers)
     end
 
     local function reset()

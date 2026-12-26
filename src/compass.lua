@@ -7,6 +7,19 @@
 -- Renders an ultra-clean minimalist top compass strip (Main=Amber, Side=Turquoise, Extraction=Mint, Base=Coral)
 -- with non-overlapping icons, distances, off-screen directional edge arrows, and completion flash.
 local M = {}
+local CIRCLE_SEG14 = { segments = 14 }
+
+local function cmp_lk_cand(first, second)
+    local first_ob = first.o.lk0 == nil and first.o.g == 'ob'
+    local second_ob = second.o.lk0 == nil and second.o.g == 'ob'
+    if first_ob ~= second_ob then return first_ob end
+    return first.d2 < second.d2
+end
+
+local function distance_key(distance)
+    if distance >= 1000 then return -math.floor(distance * 0.01 + 0.5) end
+    return math.floor(distance + 0.5)
+end
 local Scope = require('mods/minimal_hud/net_scope')
 
 local function finite(v)
@@ -650,8 +663,8 @@ function M.new(E)
         next_logic_t = 0,
         next_scan_t = 0,
 
-        sh_key = '',
-        ui_key = '',
+        sh_key = nil, ui_key = nil, last_render_at = -99,
+        lk_cand = {}, lk_pool = {}, on_ob = {}, marked_ob = {}, prev_kb = {}, pin_pool = {},
         sh_cv = nil,
         ui_cv = nil,
         col_pool = {}, col_n = 0,
@@ -741,10 +754,10 @@ function M.new(E)
     local function clear_canvases(cv_sh, cv_ui)
         local cs = cv_sh or ST.sh_cv
         local cu = cv_ui or ST.ui_cv
-        if cs and ST.sh_key ~= '' then safe_call(cs.clear, cs) end
-        if cu and ST.ui_key ~= '' then safe_call(cu.clear, cu) end
-        ST.sh_key = ''
-        ST.ui_key = ''
+        if cs and ST.sh_key then safe_call(cs.clear, cs) end
+        if cu and ST.ui_key then safe_call(cu.clear, cu) end
+        ST.sh_key, ST.ui_key = nil, nil
+        ST.last_render_at, ST.last_h_disp = -99, nil
     end
 
     local function clear_session()
@@ -771,6 +784,7 @@ function M.new(E)
         ST.scope = {}
         ST.next_as_t = 0
         ST.next_lk_t = 0
+        ST.lk_cand, ST.lk_pool, ST.on_ob, ST.marked_ob = {}, {}, {}, {}
         ST.next_logic_t = 0
         ST.next_scan_t = 0
     end
@@ -962,21 +976,24 @@ function M.new(E)
 
         if now >= ST.next_lk_t and FN.u_nmesh then
             ST.next_lk_t = now + 1.0
-            local cand = {}
+            local cand, pool = ST.lk_cand, ST.lk_pool
+            for index = 1, #cand do
+                cand[index].u, cand[index].o = nil, nil
+                cand[index] = nil
+            end
             for u, o in pairs(st) do
                 if (o.g == 'nest' or o.rule == 'gone') and not o.done and not o.kept
                    and not o.marker and o.x and (now - o.t0) >= 10 and now >= (o.lk_next or 0) then
                     local mx = ST.px or o.x
                     local my = ST.py or o.y
-                    cand[#cand + 1] = { u = u, o = o, d2 = dist2_xy(mx, my, o.x, o.y) }
+                    local index = #cand + 1
+                    local row = pool[index]
+                    if not row then row = {}; pool[index] = row end
+                    row.u, row.o, row.d2 = u, o, dist2_xy(mx, my, o.x, o.y)
+                    cand[index] = row
                 end
             end
-            table.sort(cand, function(a, b)
-                local oa = (a.o.lk0 == nil and a.o.g == 'ob')
-                local ob = (b.o.lk0 == nil and b.o.g == 'ob')
-                if oa ~= ob then return oa end
-                return a.d2 < b.d2
-            end)
+            table.sort(cand, cmp_lk_cand)
             for i = 1, math.min(4, #cand) do
                 local u, o = cand[i].u, cand[i].o
                 o.lk_next = now + 1.5
@@ -1306,7 +1323,8 @@ function M.new(E)
         local team_pins = ST.scope.hosting and opts.show_mate_pins == true
 
         -- Read map pins directly from active avatar goids (safe verified vvhx8ga schema)
-        local wps = {}
+        local wps = ST.wp_pois
+        for index = 1, #wps do wps[index] = nil end
         local p_schema = (local_pins or team_pins) and verify_pin_schema() or false
         if p_schema and FN.g_exists and FN.g_istype and FN.g_field then
             local count = team_pins and type(players) == 'table' and #players or 0
@@ -1321,29 +1339,31 @@ function M.new(E)
                     local flag = p_schema.flg and tonumber(safe_call(FN.g_field, sess, av, p_schema.flg)) or 1
                     local px, py, pz = xyz(safe_call(FN.g_field, sess, av, p_schema.pos))
                     if px then
-                        local key = string.format('%.1f:%.1f', px, py)
+                        local qx, qy = math.floor(px * 10 + 0.5), math.floor(py * 10 + 0.5)
                         local st_p = ST.gs_pins[av]
                         if not st_p then
-                            st_p = { key = key, set = false }
+                            st_p = { qx = qx, qy = qy, set = false }
                             ST.gs_pins[av] = st_p
-                        elseif key ~= st_p.key then
-                            st_p.key = key
+                        elseif qx ~= st_p.qx or qy ~= st_p.qy then
+                            st_p.qx, st_p.qy = qx, qy
                             st_p.set = true
                         end
                         local empty = (math.abs(px) + math.abs(py) < 0.05) or (pz and pz >= 899)
                         if (flag == nil or flag ~= 0) and (mine or st_p.set) and not empty then
                             local slot = tonumber(p.slot) or 0
-                            wps[#wps + 1] = {
-                                cat = 'wp', tier = 'pin', icon = 'gm_pin',
-                                x = px, y = py, z = pz or 0, flat = true,
-                                slot = (slot % 4) + 1, label = 'map_pin',
-                            }
+                            local next_pin = #wps + 1
+                            local pin = ST.pin_pool[next_pin]
+                            if not pin then
+                                pin = { cat = 'wp', tier = 'pin', icon = 'gm_pin', flat = true, label = 'map_pin' }
+                                ST.pin_pool[next_pin] = pin
+                            end
+                            pin.x, pin.y, pin.z, pin.slot = px, py, pz or 0, (slot % 4) + 1
+                            wps[next_pin] = pin
                         end
                     end
                 end
             end
         end
-        ST.wp_pois = wps
 
         -- Host / Solo GameSession objective boost (never lists another peer's objects as guest)
         if not ST.scope.hosting or opts.host_gs == false then
@@ -1522,7 +1542,9 @@ function M.new(E)
         end
 
         local pins = ST.wp_pois
-        local on_ob, marked_ob = {}, {}
+        local on_ob, marked_ob = ST.on_ob, ST.marked_ob
+        for pin in pairs(on_ob) do on_ob[pin] = nil end
+        for marker in pairs(marked_ob) do marked_ob[marker] = nil end
         for i = 1, #pins do
             local q = pins[i]
             local best, bd2 = nil, 2500
@@ -1655,7 +1677,7 @@ function M.new(E)
             local ma = e.locked and math.floor(175 * mast_a) or math.floor(245 * mast_a)
             local sz = ic_sz * (e.s_mul or 1)
             cv_sh:rect(e.sx - tick_w * 0.5, y - 4.5 * sc, tick_w, 5 * sc, alloc_col(rgb[1], rgb[2], rgb[3], ma))
-            cv_sh:circle(e.sx, ic_cy, sz * 0.62, alloc_col(COL.SHADOW[1], COL.SHADOW[2], COL.SHADOW[3], math.floor(148 * mast_a)), { segments = 14 })
+            cv_sh:circle(e.sx, ic_cy, sz * 0.62, alloc_col(COL.SHADOW[1], COL.SHADOW[2], COL.SHADOW[3], math.floor(148 * mast_a)), CIRCLE_SEG14)
             if e.marked then
                 draw_corner_brackets(cv_sh, e.sx, ic_cy, sz * 1.18, alloc_col(COL.MAIN[1], COL.MAIN[2], COL.MAIN[3], math.floor(240 * mast_a)), sc)
             end
@@ -1741,13 +1763,22 @@ function M.new(E)
     end
 
     local function render(now, scr, sc, ox, oy, oz, heading_raw, players, opts, cv_sh, cv_ui)
+        local min_dt = (opts.load_level or 0) >= 1 and 0.032 or 0.015
+        if ST.sh_key and ST.ui_key and now - ST.last_render_at < min_dt then return end
+        ST.last_render_at = now
         local wf = clamp(tonumber(opts.width_pct) or 100, 60, 180) * 0.01
         local span = clamp(tonumber(opts.deg) or 120, 60, 180) * 0.5
         local hw = 155 * sc * wf
         local ppd = hw / span
         local cx = scr.w * 0.5
         local y = clamp(scr.h * 0.048 + (tonumber(opts.dy) or 0) * sc, 36 * sc, scr.h * 0.42)
-        local h_disp = (heading_raw + ((tonumber(opts.north) or 1) - 1) * 90) % 360
+        local north = ((tonumber(opts.north) or 1) - 1) * 90
+        local h_disp = (heading_raw + north) % 360
+        if not ST.last_h_disp or math.abs((h_disp - ST.last_h_disp + 180) % 360 - 180) >= 0.30 then
+            ST.last_h_disp = h_disp
+        end
+        h_disp = ST.last_h_disp
+        heading_raw = (h_disp - north) % 360
 
         local mast_a = clamp(tonumber(opts.alpha) or 90, 20, 100) * 0.01
         if opts.ads_fade ~= false and opts.aiming then mast_a = mast_a * 0.55 end
@@ -1767,37 +1798,44 @@ function M.new(E)
         for i = fl_w + 1, #flashes do flashes[i] = nil end
 
         local kb = ST.kb_buf
-        local kb_n = 7
-        kb[1] = math.floor(h_disp * 6 + 0.5)
+        local kb_n = 18
+        kb[1] = math.floor(ST.last_h_disp * 3 + 0.5)
         kb[2] = math.floor(y)
         kb[3] = math.floor(mast_a * 50)
-        kb[4] = (fl_w > 0) and tostring(math.floor(now * 10)) or '0'
+        kb[4] = (fl_w > 0) and math.floor(now * 10) or -1
         kb[5] = #vis
         kb[6] = #edge_l
         kb[7] = #edge_r
+        kb[8], kb[9] = edge_l[1] and distance_key(edge_l[1].d), edge_r[1] and distance_key(edge_r[1].d)
+        kb[10], kb[11], kb[12], kb[13], kb[14] = cx, hw, span, back_a, opts.icon_scale
+        kb[15], kb[16] = sc, opts.dir_lang
+        kb[17], kb[18] = edge_l[1] and marker_color(edge_l[1]), edge_r[1] and marker_color(edge_r[1])
         for i = 1, math.min(#vis, 8) do
             local e = vis[i]
             kb[kb_n + 1] = math.floor(e.sx * 2 + 0.5)
-            kb[kb_n + 2] = fmt_dist(e.d)
+            kb[kb_n + 2] = distance_key(e.d)
             kb[kb_n + 3] = e.icon or ''
-            kb[kb_n + 4] = e.locked and 'L' or ''
-            kb_n = kb_n + 4
+            kb[kb_n + 4], kb[kb_n + 5] = e.locked, not not e.marked
+            kb[kb_n + 6], kb[kb_n + 7] = e.slot, e.tier
+            kb_n = kb_n + 7
         end
-        if #edge_l > 0 then kb_n = kb_n + 1; kb[kb_n] = 'L' .. #edge_l .. fmt_dist(edge_l[1].d) end
-        if #edge_r > 0 then kb_n = kb_n + 1; kb[kb_n] = 'R' .. #edge_r .. fmt_dist(edge_r[1].d) end
         if opts.show_mates and type(players) == 'table' then
             for i = 1, #players do
                 local pl = players[i]
                 if type(pl) == 'table' and not pl.is_local and pl.life ~= 'dead' and type(pl.position) == 'table' and finite(pl.position.x) then
-                    kb_n = kb_n + 1
-                    kb[kb_n] = string.format('M%d:%d:%d', i, math.floor(pl.position.x * 0.5), math.floor(pl.position.y * 0.5))
+                    kb[kb_n + 1], kb[kb_n + 2], kb[kb_n + 3] = i, math.floor(pl.position.x * 0.5), math.floor(pl.position.y * 0.5)
+                    kb_n = kb_n + 3
                 end
             end
         end
-        local dkey = table.concat(kb, ':', 1, kb_n)
-        if ST.sh_key == dkey and ST.ui_key == dkey then return end
-
-        ST.sh_key, ST.ui_key = dkey, dkey
+        local previous = ST.prev_kb
+        local changed = ST.sh_key ~= kb_n or ST.ui_key ~= kb_n
+        for index = 1, kb_n do
+            if previous[index] ~= kb[index] then changed = true; break end
+        end
+        if not changed then return end
+        for index = 1, kb_n do previous[index] = kb[index] end
+        ST.sh_key, ST.ui_key = kb_n, kb_n
         ST.col_n, ST.img_n, ST.txt_n = 0, 0, 0
 
         local isz_mul = clamp(tonumber(opts.icon_scale) or 100, 60, 160) * 0.01

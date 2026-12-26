@@ -607,7 +607,7 @@ function M.new(E)
         ghost_hp = -1,
         ghost_hold = 0,
         shown = false,
-        draw_sig = nil,
+        prev_draw = {},
         draw_at = -99,
         marks_poll_at = -99,
         marks_prev_on = nil,
@@ -1123,7 +1123,7 @@ function M.new(E)
     local function clear(canvas)
         if st.shown and canvas then safe_call(canvas.clear, canvas) end
         st.shown = false
-        st.draw_sig = nil
+        st.prev_draw.id, st.prev_draw.px = nil, nil
         st.draw_at = -99
         st.sx, st.sy = nil, nil
     end
@@ -1132,7 +1132,7 @@ function M.new(E)
         st.epoch = ep
         st.tgt = nil
         st.sx, st.sy = nil, nil
-        st.draw_sig = nil
+        st.prev_draw.id, st.prev_draw.px = nil, nil
         st.draw_at = -99
         st.marks_poll_at = -99
         st.marks_prev_on = nil
@@ -1222,7 +1222,9 @@ function M.new(E)
                     local s = slist[i]
                     local ok_id, sid = pcall(read_strike_id, s)
                     if ok_id and sid ~= nil then
-                        st.strike_tail[sid] = { st = s, due = now + 1.5 }
+                        local tail = st.strike_tail[sid]
+                        if not tail then tail = {}; st.strike_tail[sid] = tail end
+                        tail.st, tail.due = s, now + 1.5
                     end
                 end
             end
@@ -1321,8 +1323,9 @@ function M.new(E)
             st.sy = st.sy + (gy - st.sy) * k
         end
 
-        local px = math.floor(clamp(st.sx - bar_w * 0.5 + (opts.dx or 0) * sc, 16, math.max(16, sw - bar_w - 16)) + 0.5)
-        local py = math.floor(clamp(st.sy - 30 * sc + (opts.dy or 0) * sc, 14, math.max(14, sh - 50 * sc)) + 0.5)
+        local anchor_x = clamp(st.sx - bar_w * 0.5 + (opts.dx or 0) * sc, 16, math.max(16, sw - bar_w - 16))
+        local anchor_y = clamp(st.sy - 30 * sc + (opts.dy or 0) * sc, 14, math.max(14, sh - 50 * sc))
+        local px, py = math.floor(anchor_x + 0.5), math.floor(anchor_y + 0.5)
         local bar_y = py + 15.5 * sc
         z_bar_y = bar_y + bar_h + 2.2 * sc
 
@@ -1349,18 +1352,23 @@ function M.new(E)
         local df = clamp(st.disp_hp, 0, 1)
         local gf = clamp(st.ghost_hp, 0, 1)
         local dist_r = (t.dist and t.dist >= 1 and t.dist < 999) and math.floor(t.dist + 0.5) or 0
-        local z_sig = zinfo and string.format('%s:%d:%d:%d',
-            is_en and (zinfo.en or '') or (zinfo.zh or ''),
-            zinfo.destroyed and 1 or 0,
-            math.floor((zinfo.hp or 0) + 0.5),
-            math.floor((zinfo.max or 1) + 0.5)) or ''
-        local draw_sig = string.format('%s|%d|%d|%d|%.2f|%d|%d|%d|%d|%d|%d|%d|%d|%s|%d',
-            tostring(t.id or ''), px, py, math.floor(bar_w + 0.5), sc,
-            dead and 1 or 0, tier or 0, t.marked and 1 or 0,
-            math.floor(df * 400 + 0.5), math.floor(gf * 400 + 0.5),
-            math.floor((t.hp or 0) + 0.5), math.floor((t.max or 1) + 0.5),
-            dist_r, z_sig, is_en and 1 or 0)
-        if st.shown and st.draw_sig == draw_sig and (now - st.draw_at) < 0.9 then return end
+        local prev = st.prev_draw
+        local bar_w_i, sc_q = math.floor(bar_w + 0.5), math.floor(sc * 100 + 0.5)
+        local df_q, gf_q = math.floor(df * 400 + 0.5), math.floor(gf * 400 + 0.5)
+        local hp_i, max_i = math.floor((t.hp or 0) + 0.5), math.floor((t.max or 1) + 0.5)
+        local has_z = zinfo ~= nil
+        local z_lbl = zinfo and (is_en and zinfo.en or zinfo.zh)
+        local z_dest = zinfo and zinfo.destroyed
+        local z_hp = zinfo and math.floor((zinfo.hp or 0) + 0.5)
+        local z_max = zinfo and math.floor((zinfo.max or 1) + 0.5)
+        if st.shown and prev.px and prev.id == t.id and prev.bar_w_i == bar_w_i and prev.sc_q == sc_q
+           and prev.dead == dead and prev.tier == tier and prev.marked == t.marked
+           and prev.df_q == df_q and prev.gf_q == gf_q and prev.hp_i == hp_i and prev.max_i == max_i
+           and prev.dist_r == dist_r and prev.is_en == is_en and prev.has_z == has_z
+           and prev.z_lbl == z_lbl and prev.z_dest == z_dest and prev.z_hp == z_hp and prev.z_max == z_max then
+            local pos_min_dt = (opts.load_level or 0) >= 1 and 0.032 or 0.015
+            if now - st.draw_at < pos_min_dt or (math.abs(anchor_x - prev.px) < 1 and math.abs(anchor_y - prev.py) < 1) then return end
+        end
 
         st.shown = true
         canvas:begin()
@@ -1411,7 +1419,7 @@ function M.new(E)
 
         local name_s = is_en and (t.en or 'HOSTILE') or (t.zh or t.en or '敌方单位')
         local pct_s = dead and (is_en and 'KIA' or '已击杀') or (tostring(math.floor(hp_frac * 100 + 0.5)) .. '%')
-        local hp_s = string.format('%d/%d', math.floor((t.hp or 0) + 0.5), math.floor((t.max or 1) + 0.5))
+        local hp_s = string.format('%d/%d', hp_i, max_i)
         local dist_s = (t.dist and t.dist >= 1 and t.dist < 999) and (tostring(math.floor(t.dist + 0.5)) .. 'm') or ''
         local tier_s = is_en and (TIER_LBL_EN[tier] or 'HOSTILE') or (TIER_LBL_ZH[tier] or '敌方')
 
@@ -1452,7 +1460,11 @@ function M.new(E)
         canvas:text(hp_s, px + bar_w + 1, sub_y + 1, set_txt_opt(sub_sz, COL.SHADOW, 120, 'right', nil))
         canvas:text(hp_s, px + bar_w, sub_y, set_txt_opt(sub_sz, COL.MUTED, dead and 145 or 220, 'right', nil))
         canvas:finish()
-        st.draw_sig = draw_sig
+        prev.id, prev.px, prev.py, prev.bar_w_i, prev.sc_q = t.id, anchor_x, anchor_y, bar_w_i, sc_q
+        prev.dead, prev.tier, prev.marked = dead, tier, t.marked
+        prev.df_q, prev.gf_q, prev.hp_i, prev.max_i = df_q, gf_q, hp_i, max_i
+        prev.dist_r, prev.is_en, prev.has_z = dist_r, is_en, has_z
+        prev.z_lbl, prev.z_dest, prev.z_hp, prev.z_max = z_lbl, z_dest, z_hp, z_max
         st.draw_at = now
     end
 

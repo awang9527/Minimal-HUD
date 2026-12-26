@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.3'
+local VERSION = 'minimal_hud v3.1.4'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -2754,7 +2754,7 @@ local function frame(dt)
             so.show_supply = (CFG.show_supply ~= false)
             so.range_supply = CFG.range_supply
             so.max_items = CFG.pickup_max
-            so.hz = math.min(CFG.pickup_hz or 1, ST.guard.out.hz_cap)
+            so.hz = math.min(CFG.pickup_hz or 30, ST.guard.out.hz_cap >= 2 and 60 or 30)
             ST.sup.step(now, m, me, aim, so, sc)
         end
     end
@@ -2814,7 +2814,7 @@ local function frame(dt)
                 fo.range_friendly = CFG.field_range
                 fo.range_turret = CFG.field_turret_range
                 fo.max_items = CFG.field_max
-                fo.hz = math.min(CFG.pickup_hz or 1, ST.guard.out.hz_cap)
+                fo.hz = math.min(CFG.pickup_hz or 30, ST.guard.out.hz_cap >= 2 and 60 or 30)
                 fo.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
                 pcall(ST.field.step, now, m, me, aim, field_ents, fo, sc)
             end
@@ -2879,6 +2879,7 @@ local function frame(dt)
             eo.aim = aim
             eo.scene_ok = eng_ok
             eo.world = ST.sc_live and ST.sc_world or nil
+            eo.load_level = ST.guard.out.level
             eo.project_world = ST.sup and ST.sup.project_world or nil
             eo.is_nade_hex = ST.nade and ST.nade.is_nade_hex or nil
             eo.is_nade_name = ST.nade_mod and ST.nade_mod.is_known_name or nil
@@ -2923,6 +2924,8 @@ local function frame(dt)
         if ST.blast then
             local bo = ST.blast_opts
             bo.on = true
+            bo.aim = aim
+            bo.load_level = ST.guard.out.level
             bo.color = CFG.blast_color
             bo.glow = CFG.blast_glow
             bo.ring_style = CFG.blast_ring_style
@@ -2978,6 +2981,7 @@ local function frame(dt)
                 co.scene_ok = eng_ok
                 co.world = ST.sc_live and ST.sc_world or nil
                 co.res_age = res_age
+                co.load_level = ST.guard.out.level
                 co.aiming = (type(aim) == 'table') and (aim.aiming == true or aim.frozen == true) or false
                 co.show_main = (CFG.cmp_main ~= false)
                 co.show_side = (CFG.cmp_side ~= false)
