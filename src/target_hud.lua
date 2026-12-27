@@ -234,6 +234,29 @@ local KW_MEDIUM = {
     'warrior', 'overseer', 'agitator', 'radical', 'obtruder', 'veracitor',
 }
 
+-- Non-creature destructible spawners, bug holes, nests & structures (never display enemy health bar)
+local SKIP_HEX = {
+    ['2E454BD4D24EB04A'] = true, -- bug_nest_hole
+    ['3B3327050E8C2C23'] = true, -- bug_nest_hole
+    ['4CAA534EDAB20521'] = true, -- bug_nest_hole
+    ['A83587CBFF25C79E'] = true, -- bug_nest_hole
+    ['D6A27ADB179AD4FF'] = true, -- bug_nest_hole
+    ['095686275A113614'] = true, -- shrieker_nest
+    ['20C0A84619A68F1D'] = true, -- stalker_lair
+    ['4776A1CF3F19A13B'] = true, -- stalker_lair
+    ['06D3C4720E642FC1'] = true, -- purge_hatchery
+    ['A2A86454F67FBC47'] = true, -- fabricator_building
+    ['A57AE2A703C02899'] = true, -- fabricator_building
+}
+
+local KW_IGNORE = {
+    'bughole', 'bug hole', 'bug nest', 'spawner', 'demolish', 'demolition',
+    'fabricator', 'outpost', 'hatchery', 'stalker lair', 'shrieker nest',
+    'spore spewer', 'spore tower', 'monolith', 'broadcast', 'detector tower',
+    'jammer', 'structure', 'building', 'destructible', 'objective', 'nest',
+    '巢穴', '虫巢', '虫洞', '拆除', '据点', '孵化', '孢子塔', '菌塔', '干扰塔', '探测塔', '广播塔',
+}
+
 local TIER_LBL_ZH = { '轻型', '中型', '重甲', '巨兽' }
 local TIER_LBL_EN = { 'LIGHT', 'MEDIUM', 'HEAVY', 'BOSS' }
 
@@ -446,9 +469,12 @@ local function norm_hex(value)
 end
 
 local function lookup_enemy(e)
+    if e.hole ~= nil then return nil end
     local row = nil
     if type(e.type) == 'string' and e.type ~= '' then
-        row = ENEMY_BY_HEX[norm_hex(e.type)]
+        local hx = norm_hex(e.type)
+        if hx and SKIP_HEX[hx] then return nil end
+        row = ENEMY_BY_HEX[hx]
     end
     local sem = type(e.semantic_id) == 'string' and e.semantic_id:lower() or nil
     if not row then
@@ -469,9 +495,29 @@ local function lookup_enemy(e)
     if row then
         return row[1], row[2], row[3]
     end
+    -- Skip non-enemy kinds and destructible spawners/nests/structures
+    if type(e.kind) == 'string' and e.kind ~= '' and e.kind ~= 'enemy' then
+        return nil
+    end
+    local cands = { e.display_name, e.name, sem }
+    for i = 1, 3 do
+        local c = cands[i]
+        if type(c) == 'string' and c ~= '' then
+            local lo = c:lower():gsub('[_%-]+', ' ')
+            if match_kw(lo, KW_IGNORE) then return nil end
+        end
+    end
+    if type(e.zones) == 'table' then
+        for i = 1, #e.zones do
+            local zn = type(e.zones[i]) == 'table' and e.zones[i].name
+            if type(zn) == 'string' and zn ~= '' then
+                local lo = zn:lower():gsub('[_%-]+', ' ')
+                if match_kw(lo, KW_IGNORE) then return nil end
+            end
+        end
+    end
     -- Unknown / newly added enemy fallback: keywords then max_health bands
     local tier = nil
-    local cands = { e.display_name, e.name, sem }
     for i = 1, 3 do
         local c = cands[i]
         if type(c) == 'string' and c ~= '' then
@@ -870,6 +916,7 @@ function M.new(E)
 
     local function record_target(e, id, pos, is_kill, is_zone_only)
         local en, zh, tier = lookup_enemy(e)
+        if not tier then return end
         local raw_mx = e.max_health or e.health_max
         if raw_mx then cache_max_hp(id, e.type, raw_mx) end
         if not tier_allowed(tier) then return end
@@ -990,7 +1037,7 @@ function M.new(E)
                             best = cur
                         else
                             local en, zh, tier = lookup_enemy(mark)
-                            if tier_allowed(tier) then
+                            if tier and tier_allowed(tier) then
                                 best = {id = id, en = en, zh = zh, tier = tier, hp = hp, dist = dist,
                                     px = pos.x, py = pos.y, pz = pos.z, seen = now, marked = true, from_mark = true}
                                 best.max = resolve_max_hp(id, mark.type, en, mark.max_health or mark.health_max, hp, mark.entity) or 1
@@ -1034,7 +1081,7 @@ function M.new(E)
             if st.mark_hp[id] then st.mark_hp[id].hp = 0 end
             return
         end
-        if not event.enemy then return end
+        if not event.enemy or event.hole ~= nil then return end
         local zone_only = kind == 'zone'
         if zone_only and (not st.zones_on or not pick_best_zone(event.zones)) then return end
         if not is_local_hit(event) then

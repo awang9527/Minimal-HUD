@@ -1957,6 +1957,7 @@ function M.new()
     end
 
     local function clear_output()
+        ST.out.over_cap = false
         Stages.clear(ST.out)
         ST.out.bg_heat_count = 0
         ST.out.bg_heat_show, ST.out.bg_heat_frac, ST.out.bg_heat_locked = false, 0, false
@@ -2338,7 +2339,8 @@ function M.new()
             -- Multi-ammo backpack weapons (AC-8, W.A.S.P.) and standard primaries share identical segmented cell scaling
             o.cells_total = (cap <= 36) and math.max(1, math.floor(cap + 0.5)) or 30
             o.cells_filled = (cap <= 36) and clamp(rounds, 0, o.cells_total) or (f * 30)
-            o.over_cap = (rounds > cap)
+            o.over_cap = (w.chambered == true) and (rounds > cap) and (cap > 1) and (not is_heat_bar) and (not is_fuel)
+                and not is_belt_bp and not (type(w.reload) == 'table' and w.reload.active == true)
             o.alert = (rounds <= 0 or f <= 0.15) and 'red' or (f <= 0.30 and 'warn' or 'normal')
         elseif is_fuel and has_heat and hf ~= nil then
             -- Fuel-based flamethrowers / canisters without rounds field: 16-cell segmented fuel bar

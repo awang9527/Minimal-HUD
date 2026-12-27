@@ -229,7 +229,7 @@ function M.new()
     local ST = {
         cv_last = nil,
         gui_dirty = false,
-        last_eval_at = -99,
+        last_eval_at = -99, moving_until = -99,
         prev_t = 0,
         fade_cur = 1.0,
         items = {},
@@ -278,6 +278,7 @@ function M.new()
             ST.gui_dirty = false
         end
         ST.last_eval_at = evaluated_at or -99
+        ST.moving_until = -99
         ST.vis_cache_n, ST.vis_cache_sc = 0, nil
         ST.vis_cache_en = nil
     end
@@ -324,9 +325,12 @@ function M.new()
             return
         end
 
-        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
-        if now - ST.last_eval_at < min_dt then return end
-        ST.last_eval_at = now
+        local eval_t = (opts and finite(opts.render_t)) and opts.render_t or now
+        local hz = tonumber(opts.hz)
+        local min_dt = (hz == 0) and 0 or ((hz == 60) and 0.015 or 0.030)
+        if eval_t < ST.last_eval_at then ST.moving_until, ST.last_eval_at = -99, -99 end
+        if min_dt > 0 and eval_t - ST.last_eval_at < min_dt then return end
+        ST.last_eval_at = eval_t
 
         local max_r_friendly = clamp(tonumber(opts.range_friendly) or 75, 20, 160)
         local max_r_turret = clamp(tonumber(opts.range_turret) or 80, 30, 160)
@@ -406,7 +410,7 @@ function M.new()
             end
         end
 
-        if n_items == 0 then clear_gui(cv, now); return end
+        if n_items == 0 then clear_gui(cv, eval_t); return end
         if n_items > 1 then table.sort(items, sort_items_cmp) end
 
         local scr = opts.scr
@@ -451,9 +455,11 @@ function M.new()
             end
         end
 
-        if n_vis == 0 then clear_gui(cv, now); return end
+        if n_vis == 0 then clear_gui(cv, eval_t); return end
 
         local changed = not ST.gui_dirty or ST.vis_cache_n ~= n_vis or ST.vis_cache_sc ~= sc or ST.vis_cache_en ~= is_en
+        local scale = (scr.scale and scr.scale > 0) and scr.scale or 1
+        local delta = 0
         for index = 1, n_vis do
             local it, prev = vis[index], ST.vis_cache[index]
             it.dist_i, it.alpha_q = math.floor(it.d + 0.5), math.floor(it.alpha * 0.125 + 0.5)
@@ -461,10 +467,14 @@ function M.new()
             it.ammo_q = it.has_ammo and math.floor(it.ammo_frac * 20 + 0.5) or -1
             if not prev or prev.kind ~= it.kind or prev.dist_i ~= it.dist_i or prev.alpha_q ~= it.alpha_q
                or prev.label ~= it.label or prev.hp_q ~= it.hp_q or prev.has_ammo ~= it.has_ammo
-               or (it.has_ammo and (prev.ammo_q ~= it.ammo_q or prev.ammo_label ~= it.ammo_label or prev.ammo_heat ~= it.ammo_heat))
-               or math.abs(it.gx - prev.gx) >= 1 or math.abs(it.gy - prev.gy) >= 1 then changed = true end
+               or (it.has_ammo and (prev.ammo_q ~= it.ammo_q or prev.ammo_label ~= it.ammo_label or prev.ammo_heat ~= it.ammo_heat)) then changed = true end
+            if ST.vis_cache_n == n_vis then
+                delta = math.max(delta, math.abs(it.gx - prev.gx), math.abs(it.gy - prev.gy))
+            end
         end
-        if not changed then return end
+        if delta >= 0.8 then ST.moving_until = eval_t + 0.18 end
+        local moving = eval_t < ST.moving_until
+        if not changed and delta < (moving and 0.12 / scale or 0.8) then return end
         ST.vis_cache_n, ST.vis_cache_sc = n_vis, sc
         ST.vis_cache_en = is_en
         for index = 1, n_vis do
@@ -482,7 +492,8 @@ function M.new()
         for i = 1, n_vis do
             local it = vis[i]
             local a = it.alpha
-            local gx, gy = math.floor(it.gx * 2 + 0.5) * 0.5, math.floor(it.gy * 2 + 0.5) * 0.5
+            local gx, gy = it.gx, it.gy
+            if not moving then gx, gy = math.floor(gx * 2 + 0.5) * 0.5, math.floor(gy * 2 + 0.5) * 0.5 end
             local is_enemy = (it.kind == 'enemy_turret')
             local accent = is_enemy and COL.DANGER or ((it.kind == 'vehicle') and COL.VEH or COL.SENTRY)
 

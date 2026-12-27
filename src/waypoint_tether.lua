@@ -95,6 +95,9 @@ function M.new(E)
 
     local schema_checked, schema_ok = false, false
     local av_player, av_goid, av_next = nil, nil, 0
+    local pin_next, pin_cached_active = 0, false
+    local pin_cached_x, pin_cached_y, pin_cached_z = 0, 0, 0
+    local pin_cached_ready = false
 
     local prev_t = 0
     local col_cache, color_frame = {}, 0
@@ -110,6 +113,7 @@ function M.new(E)
     local qd_n, qx_n = 0, 0
     local ex_buf, ey_buf = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
     local frame_live_world = nil
+    local frame_fx, frame_fy, frame_fz = 0, 1, 0
 
     local function push_line(is_xray, x0, y0, z0, x1, y1, z1, col)
         local buf, n
@@ -242,6 +246,23 @@ function M.new(E)
         return true, px, py, pz
     end
 
+    local function poll_map_pin(now)
+        if not pin_cached_ready or now < pin_next - 1.0 or now >= pin_next then
+            pin_cached_ready = true
+            pin_next = now + 0.07
+            local session = call(N.game_session)
+            local active, px, py, pz = read_map_pin(session, now)
+            if active then
+                pin_cached_active = true
+                pin_cached_x, pin_cached_y, pin_cached_z = px, py, pz
+            else
+                pin_cached_active = false
+            end
+        end
+        if not pin_cached_active then return false end
+        return true, pin_cached_x, pin_cached_y, pin_cached_z
+    end
+
     local function flush_blank(obj, is_dirty)
         if obj and is_dirty and live(world) then
             call(L.reset, obj)
@@ -269,6 +290,8 @@ function M.new(E)
         dirty_d, dirty_x = false, false
         schema_checked, schema_ok = false, false
         av_player, av_goid, av_next = nil, nil, 0
+        pin_next, pin_cached_active, pin_cached_ready = 0, false, false
+        pin_cached_x, pin_cached_y, pin_cached_z = 0, 0, 0
         last_px, last_py, pin_z_hint, smooth_gz = nil, nil, nil, nil
         phase_s1, phase_s2, phase_s3 = 0, 0, 0
     end
@@ -303,6 +326,7 @@ function M.new(E)
 
     local function add_star(is_xray, px, py, pz, camx, camy, camz, radius_px, col_w, col_p)
         local vx, vy, vz = px - camx, py - camy, pz - camz
+        if vx * frame_fx + vy * frame_fy + vz * frame_fz < -1.0 then return end
         local d = math.sqrt(vx * vx + vy * vy + vz * vz)
         if d < 0.2 then return end
         local r = d * radius_px
@@ -418,10 +442,12 @@ function M.new(E)
             hide(); R.status = 'NO API'; return
         end
         if not mission or mission.in_mission == false then
+            pin_next, pin_cached_active, pin_cached_ready = 0, false, false
             hide(); R.status = 'NO MISSION'; return
         end
         local w = live_world or call(A.main_world)
         if not live(w) then
+            pin_next, pin_cached_active, pin_cached_ready = 0, false, false
             hide(); R.status = 'WAIT WORLD'; return
         end
         local ep = mission.epoch
@@ -431,6 +457,7 @@ function M.new(E)
         end
 
         if type(me) ~= 'table' or me.life == 'dead' then
+            pin_next, pin_cached_active, pin_cached_ready = 0, false, false
             hide(); R.status = 'WAIT PLAYER'; return
         end
         local mx, my, mz = point3(me.position)
@@ -442,15 +469,17 @@ function M.new(E)
         if not camx or not fx then
             hide(); R.status = 'NO CAM'; return
         end
+        frame_fx, frame_fy, frame_fz = fx, fy, fz
 
-        local session = call(N.game_session)
-        local active, px, py, pz = read_map_pin(session, now)
+        local active, px, py, pz = poll_map_pin(now)
         if not active then
             last_px, last_py, pin_z_hint, smooth_gz = nil, nil, nil, nil
             hide(); R.status = 'NO PIN'; return
         end
 
+        local pin_moved = false
         if not last_px or math.abs(px - last_px) > 0.5 or math.abs(py - last_py) > 0.5 then
+            pin_moved = true
             last_px, last_py = px, py
             pin_z_hint, smooth_gz = nil, nil
             deploy_t0 = now
@@ -465,8 +494,9 @@ function M.new(E)
         end
 
         local level = opts.load_level or 0
+        local min_dt = (level >= 3) and 0.050 or ((level >= 2) and 0.033 or 0.015)
         local elapsed = now - prev_t
-        if level >= 2 and (dirty_d or dirty_x) and elapsed >= 0 and elapsed < (level >= 3 and 0.050 or 0.033) then
+        if not pin_moved and (dirty_d or dirty_x) and elapsed >= 0 and elapsed < min_dt then
             return
         end
         local dt = clamp(elapsed, 0.001, 0.1)
@@ -667,8 +697,11 @@ function M.new(E)
         end
 
         if deploy_u >= 0.85 then
-            local b_alpha = master_a * clamp((deploy_u - 0.85) / 0.15, 0, 1)
-            add_pin_beacon(bx, by, smooth_gz, camx, camy, camz, now, pal, b_alpha, xray_mode)
+            local vbx, vby, vbz = bx - camx, by - camy, (smooth_gz + 2.0) - camz
+            if (vbx * fx + vby * fy + vbz * fz) > -6.5 then
+                local b_alpha = master_a * clamp((deploy_u - 0.85) / 0.15, 0, 1)
+                add_pin_beacon(bx, by, smooth_gz, camx, camy, camz, now, pal, b_alpha, xray_mode)
+            end
         end
 
         dispatch_queue(false)
@@ -695,6 +728,7 @@ function M.new(E)
         frame_live_world = live_world
         opts = opts or {}
         if opts.on == false then
+            pin_next, pin_cached_active, pin_cached_ready = 0, false, false
             if R.status ~= 'DISABLED' then hide() end
             R.status = 'DISABLED'
             return

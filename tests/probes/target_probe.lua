@@ -34,7 +34,7 @@ frames(1)
 for _,key in ipairs({'bl_on','cmp_on','fld_on','veh_on','mech_on','pickup_on','tether_on','tgt_t1','tgt_t2'}) do set(key,false) end
 for _,key in ipairs({'tgt_on','tgt_t3','tgt_t4','tgt_marks','tgt_zones','tgt_direct'}) do set(key,true) end
 frames(62)
-local shapes,ui=assert(layers[24]),assert(layers[94] or layers[24])
+local shapes,ui=assert(layers[90]),assert(layers[90])
 local clear=ui.clear
 function ui:clear() clear(self); self.labels={} end
 function ui:text(value,left,top)
@@ -93,6 +93,15 @@ frames(25);event=hit(16,charger);event.health=1300;emit('entity_damaged',event);
 mission.epoch=mission.epoch+1;frames(2);hidden('mission clear');emit('entity_damaged',hit(17,charger));shown('new mission','2100/2400')
 reset_target();event=hit(18,charger);event.local_attacker=nil;event.killer_peer=player.peer;emit('entity_killed',event);check('killer peer',ui.labels['0/2400'])
 reset_target();event=hit(19,charger);event.entity=nil;emit('entity_damaged',event);hidden('no position');emit('entity_damaged',hit(19,charger));shown('valid position restored','2100/2400')
+reset_target()
+emit('entity_damaged',hit(20,'2E454BD4D24EB04A'));hidden('bughole hash blocked')
+emit('entity_killed',hit(20,'2E454BD4D24EB04A'));hidden('bughole kill blocked')
+local nest_ev=hit(21,'1111222233334444');nest_ev.display_name='巢穴拆除';emit('entity_damaged',nest_ev);hidden('zh nest demo blocked')
+nest_ev=hit(22,'1111222233334445');nest_ev.name='bug_hole_base';emit('entity_damaged',nest_ev);hidden('en bughole name blocked')
+nest_ev=hit(23,'1111222233334446');nest_ev.kind='bughole';emit('entity_damaged',nest_ev);hidden('bughole kind blocked')
+marks={mark(24,'1111222233334447')};marks[1].name='Terminid Spawner';frames(2);hidden('spawner mark blocked');marks={}
+set('tgt_t2',true);frames(1);emit('entity_damaged',hit(25,'A1F37BF2A40FBDE4'));shown('hive guard allowed','2100/2400');set('tgt_t2',false);frames(1)
+reset_target();emit('entity_damaged',hit(26,'D37E8D120D2836E3'));shown('factory strider allowed','2100/2400')
 set('tgt_on',false);frames(1);hidden('master off');mission.in_mission=false;frames(1);shutdown()
 check('released subscriptions',next(handlers)==nil)
 check('guest',remote==0)

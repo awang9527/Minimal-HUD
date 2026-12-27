@@ -1,4 +1,4 @@
-local expected = {'main','pickup','vehicle','tether','target','field','blast','compass','reticle'}
+local expected = {'main','holo','pickup','vehicle','tether','target','field','blast','compass','reticle'}
 local pages, options, total, writes, obsolete = {}, {}, 0, 0, 0
 local api = ModOptionsMenu
 MDL = {panel={visible=true, page='settings', group_id=prefix..'modules'}, gui=Gui, mod_options=api}
@@ -11,9 +11,10 @@ api.register_option = function(key, spec)
     return true
 end
 api.get = function(key)
-    if key == prefix..'preset' then return 4 end
+    if key == prefix..'preset' then return 5 end
     if key == prefix..'open_modules' then obsolete = obsolete + 1; return true end
     if key == prefix..'ret_on' then return false end
+    if key == prefix..'ret_show' then return 1 end
     return options[key] and options[key].default
 end
 local written, duplicate = {}, false
@@ -22,21 +23,23 @@ api.set = function(key, value)
     if written[key] ~= nil then duplicate = true end
     written[key] = value
     settings[key](value)
-    set('preset', 4)
+    set('preset', 5)
     return true
 end
 mission.in_mission = false
 require('mods/minimal_hud/main')
 frames(5)
 assert(total == 119 and writes == 0, 'option count '..total)
-for _,key in ipairs({'holo_3d','holo_arc_3d'}) do
-    local holo = options[prefix..key]
-    assert(holo.mod_id == 'minimal_hud.main' and holo.type == 'toggle' and holo.default == true, key)
-    set(key, false); set(key, true)
-end
+assert(not options[prefix..'holo_3d'] and not options[prefix..'holo_arc_3d'], 'legacy holo toggles removed')
+local hud_mode = options[prefix..'hud_mode']
+assert(hud_mode.mod_id == 'minimal_hud.holo' and hud_mode.type == 'choice' and hud_mode.default == 1 and #hud_mode.choices == 3)
+set('hud_mode', 3); set('hud_mode', 2); set('hud_mode', 1)
+local refresh = options[prefix..'holo_ui_hz']
+assert(refresh.mod_id == 'minimal_hud.holo' and refresh.type == 'choice' and refresh.default == 1 and #refresh.choices == 3)
+set('holo_ui_hz', 2); set('holo_ui_hz', 3); set('holo_ui_hz', 1)
 for key,range in pairs({holo_tilt={0,30,2,18}, holo_follow={0,100,10,60}}) do
     local spec = options[prefix..key]
-    assert(spec.mod_id == 'minimal_hud.main' and spec.type == 'slider', key)
+    assert(spec.mod_id == 'minimal_hud.holo' and spec.type == 'slider', key)
     assert(spec.min == range[1] and spec.max == range[2] and spec.step == range[3] and spec.default == range[4], key)
     set(key, range[2]); set(key, range[4])
 end
@@ -54,7 +57,7 @@ for key,range in pairs({fade_idle={0,70,25}, ads_dim={15,100,45}}) do
     set(key, range[2])
 end
 local preset = options[prefix..'preset']
-assert(preset.default == 1 and preset.type == 'choice' and #preset.choices == 4 and preset.mod_id == prefix..'main')
+assert(preset.default == 1 and preset.type == 'choice' and #preset.choices == 5 and preset.mod_id == prefix..'main')
 for _, name in ipairs(expected) do
     assert(pages[prefix..name], name)
     pages[prefix..name] = nil
@@ -64,7 +67,10 @@ for key in pairs(options) do assert(type(settings[key]) == 'function', key) end
 for _, key in ipairs({'ret_on','cmp_on','bl_on','tether_on','tgt_on','pickup_on','fld_on','veh_on','mech_on','enabled'}) do
     set(key, false); set(key, true)
 end
-assert(options[prefix..'ret_show'].default == 2)
+assert(not options[prefix..'ret_show'])
+local timing = options[prefix..'ret_timing']
+assert(timing.type == 'choice' and timing.default == 1 and #timing.choices == 3)
+assert(options[prefix..'pickup_hz'].default == 2)
 MDL.panel.visible = false
 mission.in_mission = true
 frames(65)
@@ -77,7 +83,8 @@ aim.aiming = false
 MDL.panel.visible = true
 frames(6)
 assert(total == 119 and writes == 0 and obsolete == 0 and #errors == 0)
-for choice = 2, 4 do
+for choice = 2, 5 do
+    local balanced, full, is_3d = choice ~= 2, choice == 5, (choice == 4 or choice == 5)
     written, writes = {}, 0
     set('preset', choice)
     local function expect(keys, value)
@@ -87,20 +94,21 @@ for choice = 2, 4 do
         end
     end
     expect('enabled arc_show stage_arc bg_heat show_resup_sg nade_auto ret_on', true)
+    expect('hud_mode', is_3d and 1 or 3)
     expect('bl_net_stats', false)
-    expect('fade_on ads_dim_on', choice == 4)
+    expect('fade_on ads_dim_on', full)
     expect('fade_hold_sg', false)
-    expect('only_lo_sg', choice ~= 4)
+    expect('only_lo_sg', not full)
     expect('ret_dmr', false)
-    expect('pickup_on bl_on', choice == 4)
-    expect('bp_boost mech_on mech_parts_on veh_on veh_fuel_on veh_seats_on veh_ammo_on tether_on tgt_on fld_on cmp_on', choice ~= 2)
-    if choice ~= 2 then
-        expect('tgt_t2 tgt_t3 tgt_t4 tgt_marks tgt_zones cmp_main cmp_side cmp_bases cmp_pins cmp_team_pins fld_sentry fld_veh fld_turret', true)
-        expect('tgt_direct', choice == 3)
-        expect('cmp_mates tgt_t1', choice == 4)
-        expect('cmp_ext', choice - 2)
+    expect('pickup_on bl_on', full)
+    expect('bp_boost mech_on mech_parts_on veh_on veh_fuel_on veh_seats_on veh_ammo_on tether_on tgt_on fld_on cmp_on', balanced)
+    if balanced then
+        expect('tgt_t3 tgt_t4 tgt_marks tgt_zones cmp_main cmp_side cmp_bases cmp_pins cmp_team_pins fld_sentry fld_veh fld_turret', true)
+        expect('tgt_direct', not full)
+        expect('cmp_mates tgt_t1 tgt_t2', full)
+        expect('cmp_ext', full and 2 or 1)
     end
-    if choice == 4 then
+    if full then
         expect('show_ammo show_stim show_gren show_supply bl_arc bl_land bl_circ bl_inner bl_nade bl_nblast bl_pri bl_sec bl_ball bl_strat bl_haz bl_fp', true)
         expect('pickup_hz bl_sup', 2)
     end
@@ -110,4 +118,4 @@ for choice = 2, 4 do
     assert(writes == before)
 end
 shutdown()
-return '9 native pages / 119 settings; saved preset zero writes, all preset values and callback guards PASS'
+return '10 native pages / 119 settings; saved preset zero writes, all preset values and callback guards PASS'

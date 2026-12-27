@@ -22,7 +22,7 @@ require('mods/minimal_hud/main')
 frames(1)
 set('tgt_on',true);set('tgt_t3',true);set('tgt_t4',true);set('tgt_t1',false);set('tgt_t2',false)
 set('tgt_marks',true);set('tgt_direct',true);set('tgt_zones',true)
-local panel=assert(layers[24])
+local panel=assert(layers[90])
 local labels={}
 function panel:text(text) labels[text]=true end
 frames(62)

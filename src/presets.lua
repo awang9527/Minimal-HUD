@@ -4,16 +4,19 @@ local applying = false
 function M.choices(translate)
     return {
         translate('自定义 / 当前设置', 'Custom / Current'),
-        translate('精简实用版 (低占用核心)', 'Lite — Essential Core'),
-        translate('标准版 (均衡实用推荐)', 'Standard — Balanced Tactical'),
-        translate('全功能版 (全部开启)', 'Full — Everything On'),
+        translate('精简实用版 · 2D (低占用核心)', 'Lite 2D — Essential Core'),
+        translate('均衡标准版 · 2D (原版平面推荐)', 'Balanced 2D — Classic Flat'),
+        translate('均衡标准版 · 3D (全息投影推荐)', 'Balanced 3D — Holographic'),
+        translate('全功能版 · 3D (全部开启)', 'Full 3D — Everything On'),
     }
 end
 
 local function values(preset)
-    local balanced, full = preset ~= 2, preset == 4
+    local balanced, full = preset ~= 2, preset == 5
+    local is_3d = preset == 4 or preset == 5
     local options = {
         enabled=true, arc_show=true, stage_arc=true, bg_heat=true, only_lo_sg=not full,
+        hud_mode=is_3d and 1 or 3,
         show_resup_sg=true, nade_auto=true, ret_on=true, ret_dmr=false, bp_boost=balanced,
         pickup_on=full, mech_on=balanced, mech_parts_on=balanced, veh_on=balanced,
         veh_fuel_on=balanced, veh_seats_on=balanced, veh_ammo_on=balanced,
@@ -22,8 +25,8 @@ local function values(preset)
         fade_on=full, fade_hold_sg=false, ads_dim_on=full,
     }
     if balanced then
-        options.tgt_t1, options.tgt_direct = full, not full
-        options.tgt_t2, options.tgt_t3, options.tgt_t4 = true, true, true
+        options.tgt_t1, options.tgt_t2, options.tgt_direct = full, full, not full
+        options.tgt_t3, options.tgt_t4 = true, true
         options.tgt_marks, options.tgt_zones = true, true
         options.cmp_main, options.cmp_side, options.cmp_ext = true, true, full and 2 or 1
         options.cmp_bases, options.cmp_pins, options.cmp_team_pins, options.cmp_mates = true, true, true, full
@@ -40,7 +43,7 @@ local function values(preset)
 end
 
 function M.apply(preset_id, api, id_prefix, apply_local_fn)
-    if applying or (preset_id ~= 2 and preset_id ~= 3 and preset_id ~= 4) then return false end
+    if applying or (preset_id ~= 2 and preset_id ~= 3 and preset_id ~= 4 and preset_id ~= 5) then return false end
     applying = true
     local synced = true
     for key, value in pairs(values(preset_id)) do

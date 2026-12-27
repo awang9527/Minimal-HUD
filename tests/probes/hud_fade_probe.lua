@@ -116,7 +116,7 @@ strat.new = function()
 end
 HD2Data.backpacks = function() return {{is_local=true,backpack={type='guard_dog',drone={weapon={rounds=20,capacity=20,mags_max=4}}}}} end
 player.stims, player.grenades = 3, 4
-local watched = {[22]=true,[26]=true,[64]=true,[70]=true,[78]=true,[82]=true,[86]=true}
+local watched = {[22]=true,[26]=true,[64]=true,[70]=true,[78]=true,[82]=true,[96]=true}
 Gui.canvas = function(spec)
     local panel = canvas(spec)
     if watched[spec.layer] then
@@ -134,6 +134,7 @@ Gui.canvas = function(spec)
 end
 require('mods/minimal_hud/main')
 frames(65)
+set('hud_mode',3)
 set('fade_on',true); set('fade_idle',0)
 frames(48)
 local before = {}

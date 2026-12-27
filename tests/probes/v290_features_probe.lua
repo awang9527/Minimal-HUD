@@ -44,13 +44,15 @@ local local_values = {}
 local function assign(key, value) local_values[key] = value end
 assert(not presets.apply(2, {}, prefix, assign) and local_values.stage_arc)
 assert(not presets.apply(3, {set=function() error('write unavailable') end}, prefix, assign) and local_values.cmp_on)
-assert(presets.apply(4, {set=function() return not presets.apply(2, {}, prefix, assign) end}, prefix, assign))
+assert(presets.apply(5, {set=function() return not presets.apply(2, {}, prefix, assign) end}, prefix, assign))
 assert(local_values.pickup_on)
-for _, choice in ipairs({3,4,2}) do
+for _, choice in ipairs({3,4,5,2}) do
+    local full = choice == 5
     set('preset', choice)
-    assert(selected[prefix..'fade_on'] == (choice == 4) and selected[prefix..'ads_dim_on'] == (choice == 4))
+    assert(selected[prefix..'hud_mode'] == ((choice == 4 or choice == 5) and 1 or 3))
+    assert(selected[prefix..'fade_on'] == full and selected[prefix..'ads_dim_on'] == full)
     assert(selected[prefix..'fade_hold_sg'] == false)
-    assert(selected[prefix..'pickup_on'] == (choice == 4) and selected[prefix..'cmp_on'] == (choice ~= 2))
+    assert(selected[prefix..'pickup_on'] == full and selected[prefix..'cmp_on'] == (choice ~= 2))
 end
 frames(65)
 local function tick(count)

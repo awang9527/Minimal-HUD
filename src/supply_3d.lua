@@ -97,7 +97,7 @@ function M.new(E)
 
     local ST = {
         world = nil, epoch = nil, live_world = nil,
-        cv_last = nil, gui_dirty = false, last_eval_at = -99,
+        cv_last = nil, gui_dirty = false, last_eval_at = -99, moving_until = -99,
         bb_at = -99, scan_pods = {}, scan_boxes = {}, scan_discs = {}, rec_pool = {},
         vis_cache = {}, vis_cache_n = 0, vis_cache_sc = nil, items = {}, item_pool = {}, vis_slice = {},
         dbg_cache = {}, dbg_cache_n = 0,
@@ -107,6 +107,7 @@ function M.new(E)
         pod_st = {}, loose_list = {}, disc_list = {},
         cam_unit = nil, cam_job = nil, cam_retry = 0, cam_wait = 0.5, cam_miss = 0,
         cam_ok = false, cam_pos = { 0, 0, 0 }, cam_fwd = { 0, 1, 0 }, cam_has_fwd = false, cam_obj = nil,
+        cam_updated_at = -1e9, cam_updated_seq = -1, frame_seq = nil,
         arg_now = 0, arg_mis = nil, arg_me = nil, arg_aim = nil, arg_opts = nil, arg_sc = 1,
     }
 
@@ -205,6 +206,7 @@ function M.new(E)
             ST.gui_dirty = false
         end
         ST.last_eval_at = evaluated_at or -99
+        ST.moving_until = -99
         ST.vis_cache_n, ST.vis_cache_sc = 0, nil
     end
 
@@ -216,14 +218,14 @@ function M.new(E)
         ST.dbg_cache, ST.dbg_cache_n = {}, 0
         ST.cam_unit, ST.cam_job, ST.cam_retry, ST.cam_wait, ST.cam_miss = nil, nil, 0, 0.5, 0
         ST.cam_ok, ST.cam_has_fwd, ST.cam_obj = false, false, nil
-        ST.cam_updated_at = -1e9
+        ST.cam_updated_at, ST.cam_updated_seq = -1e9, -1
         ST.bb_w, ST.bb_h, ST.bb_at = nil, nil, -99
         ST.bb_sw, ST.bb_sh, ST.bb_sc = nil, nil, nil
         for index = 1, #ST.rec_pool do ST.rec_pool[index].u = nil end
     end
 
     local function get_back_buffer(now, sw, sh, scale)
-        if now - ST.bb_at >= 0.5 or ST.bb_sw ~= sw or ST.bb_sh ~= sh or ST.bb_sc ~= scale then
+        if now < ST.bb_at or now - ST.bb_at >= 0.5 or ST.bb_sw ~= sw or ST.bb_sh ~= sh or ST.bb_sc ~= scale then
             local bw, bh = call(FN.a_bbsize)
             ST.bb_w = finite(bw) and bw > 0 and bw or sw * scale
             ST.bb_h = finite(bh) and bh > 0 and bh or sh * scale
@@ -495,23 +497,51 @@ function M.new(E)
     local function consider(rec, kind, boxes, camx, camy, camz, fx, fy, fz)
         local show_k, max_r = kind_cfg(kind, ST.arg_opts)
         if not show_k or max_r <= 0 then return end
+        local z_off = (kind == 'pod') and 1.15 or 0.35
+        local cx, cy, cz = rec.x, rec.y, rec.z
+        if cx and cy and cz then
+            local cdx, cdy, cdz = cx - camx, cy - camy, cz - camz
+            local pad = (kind == 'pod' or kind == 'loose') and 3.0 or 0.5
+            local pre_r = max_r + pad
+            if kind == 'pod' then
+                if cdx * cdx + cdy * cdy > pre_r * pre_r then return end
+                if cdz < 15.0 and (cdx * fx + cdy * fy + (cdz + z_off) * fz) <= -2.0 then return end
+            else
+                local cd2 = cdx * cdx + cdy * cdy + cdz * cdz
+                if cd2 > pre_r * pre_r then return end
+                if cdx * fx + cdy * fy + (cdz + z_off) * fz <= (kind == 'loose' and -2.0 or 0.45) then return end
+            end
+        end
         local x, y, z = unit_pos(rec.u)
         if not x then return end
         rec.x, rec.y, rec.z = x, y, z
         local dx, dy, dz = x - camx, y - camy, z - camz
         local d2 = dx * dx + dy * dy + dz * dz
         if d2 < 1.44 or d2 > max_r * max_r then return end
-        local dz_top = dz + (kind == 'pod' and 1.15 or 0.35)
+        local dz_top = dz + z_off
         if dx * fx + dy * fy + dz_top * fz <= 0.45 then return end
         local d = math.sqrt(d2)
         local items, item_pool = ST.items, ST.item_pool
         local n_items = #items + 1
         local it = item_pool[n_items]
         if not it then it = {}; item_pool[n_items] = it end
-        it.x, it.y, it.z = x, y, z + (kind == 'pod' and 1.15 or 0.35)
+        it.x, it.y, it.z = x, y, z + z_off
         it.d, it.max_r, it.kind, it.boxes = d, max_r, kind, boxes or 0
         it.prio = (kind == 'pod' or kind == 'loose') and 1 or 2
         items[n_items] = it
+    end
+
+    local function refresh_camera(now, camx, camy, camz)
+        local seq = ST.frame_seq
+        if (seq ~= nil and ST.cam_updated_seq ~= seq) or (seq == nil and ST.cam_updated_at ~= now) then
+            update_camera(now, camx, camy, camz)
+            ST.cam_updated_at = now
+            if seq ~= nil then ST.cam_updated_seq = seq end
+        end
+    end
+
+    local function begin_frame(seq, render_t)
+        ST.frame_seq, ST.render_t = seq, render_t
     end
 
     local function step_body()
@@ -541,10 +571,7 @@ function M.new(E)
             reset(); ST.world = w; ST.epoch = ep
         end
 
-        if ST.cam_updated_at ~= now then
-            update_camera(now, camx, camy, camz)
-            ST.cam_updated_at = now
-        end
+        refresh_camera(now, camx, camy, camz)
         if ST.full_job then
             if scan_full_step() then ST.next_scan = now + 1.0 end
         elseif now >= ST.next_scan then
@@ -578,27 +605,41 @@ function M.new(E)
             end
         end
 
-        local min_dt = (tonumber(opts.hz) == 60) and 0.015 or 0.032
-        if now - ST.last_eval_at < min_dt then return end
-        ST.last_eval_at = now
+        local eval_t = (opts and finite(opts.render_t)) and opts.render_t or now
+        local hz = tonumber(opts.hz)
+        local min_dt = (hz == 0) and 0 or ((hz == 60) and 0.015 or 0.030)
+        if eval_t < ST.last_eval_at then ST.moving_until, ST.last_eval_at = -99, -99 end
+        if min_dt > 0 and eval_t - ST.last_eval_at < min_dt then return end
+        ST.last_eval_at = eval_t
+
+        local ccx, ccy, ccz = camx, camy, camz
+        local cfx, cfy, cfz = fx, fy, fz
+        if ST.cam_ok then
+            local cp = ST.cam_pos
+            ccx, ccy, ccz = cp[1], cp[2], cp[3]
+            if ST.cam_has_fwd then
+                local cf = ST.cam_fwd
+                cfx, cfy, cfz = cf[1], cf[2], cf[3]
+            end
+        end
 
         local items = ST.items
         for k = 1, #items do items[k] = nil end
         for i = 1, #ST.pod_st do
             local pd = ST.pod_st[i]
-            if (pd.boxes or 0) > 0 then consider(pd, 'pod', pd.boxes, camx, camy, camz, fx, fy, fz) end
+            if (pd.boxes or 0) > 0 then consider(pd, 'pod', pd.boxes, ccx, ccy, ccz, cfx, cfy, cfz) end
         end
-        for i = 1, #ST.loose_list do consider(ST.loose_list[i], 'loose', 1, camx, camy, camz, fx, fy, fz) end
-        for i = 1, #ST.disc_list do consider(ST.disc_list[i], ST.disc_list[i].kind, 1, camx, camy, camz, fx, fy, fz) end
+        for i = 1, #ST.loose_list do consider(ST.loose_list[i], 'loose', 1, ccx, ccy, ccz, cfx, cfy, cfz) end
+        for i = 1, #ST.disc_list do consider(ST.disc_list[i], ST.disc_list[i].kind, 1, ccx, ccy, ccz, cfx, cfy, cfz) end
 
         local n_items = #items
-        if n_items == 0 then clear_gui(cv, now); return end
+        if n_items == 0 then clear_gui(cv, eval_t); return end
         if n_items > 1 then table.sort(items, sort_items_cmp) end
 
         local ok_s, scr = pcall(cv.screen, cv)
         if not ok_s or type(scr) ~= 'table' or (scr.w or 0) <= 0 then return end
         local sw, sh, scale = scr.w, scr.h, (scr.scale and scr.scale > 0) and scr.scale or 1
-        local bw, bh = get_back_buffer(now, sw, sh, scale)
+        local bw, bh = get_back_buffer(eval_t, sw, sh, scale)
 
         local aim_scr = aim.screen
         local fov_deg = tonumber(opts.fov) or 100
@@ -610,7 +651,7 @@ function M.new(E)
         for i = 1, n_items do
             if n_vis >= max_show then break end
             local it = items[i]
-            local gx, gy = project_point(it.x, it.y, it.z, sw, sh, scale, bw, bh, camx, camy, camz, fx, fy, fz, aim_scr, fov_deg)
+            local gx, gy = project_point(it.x, it.y, it.z, sw, sh, scale, bw, bh, ccx, ccy, ccz, cfx, cfy, cfz, aim_scr, fov_deg)
             if gx and gx >= -40 and gx <= sw + 40 and gy >= -40 and gy <= sh + 40 then
                 local f_fade = 1.0
                 if it.d > it.max_r * 0.85 then
@@ -628,17 +669,22 @@ function M.new(E)
             end
         end
 
-        if n_vis == 0 then clear_gui(cv, now); return end
+        if n_vis == 0 then clear_gui(cv, eval_t); return end
 
         local changed = not ST.gui_dirty or ST.vis_cache_n ~= n_vis or ST.vis_cache_sc ~= sc
+        local delta = 0
         for index = 1, n_vis do
             local it, prev = vis[index], ST.vis_cache[index]
             it.dist_i, it.alpha_q = math.floor(it.d + 0.5), math.floor(it.alpha * 0.125 + 0.5)
             if not prev or prev.kind ~= it.kind or prev.dist_i ~= it.dist_i or prev.alpha_q ~= it.alpha_q
-               or prev.boxes ~= it.boxes
-               or math.abs(it.gx - prev.gx) >= 1 or math.abs(it.gy - prev.gy) >= 1 then changed = true end
+               or prev.boxes ~= it.boxes then changed = true end
+            if ST.vis_cache_n == n_vis then
+                delta = math.max(delta, math.abs(it.gx - prev.gx), math.abs(it.gy - prev.gy))
+            end
         end
-        if not changed then return end
+        if delta >= 0.8 then ST.moving_until = eval_t + 0.18 end
+        local moving = eval_t < ST.moving_until
+        if not changed and delta < (moving and 0.12 / scale or 0.8) then return end
         ST.vis_cache_n, ST.vis_cache_sc = n_vis, sc
         for index = 1, n_vis do
             local it, prev = vis[index], ST.vis_cache[index]
@@ -656,7 +702,8 @@ function M.new(E)
             local tc = TINT[it.kind] or TINT.pod
             local k_dist = clamp(1 - it.d / 95, 0, 1)
             local icon_sz = math.floor((14 + 4 * k_dist) * sc + 0.5)
-            local gx, gy = math.floor(it.gx * 2 + 0.5) * 0.5, math.floor(it.gy * 2 + 0.5) * 0.5
+            local gx, gy = it.gx, it.gy
+            if not moving then gx, gy = math.floor(gx * 2 + 0.5) * 0.5, math.floor(gy * 2 + 0.5) * 0.5 end
 
             -- Subtle dark halo circle so white/pastel silhouettes stay readable over snow/sky
             cv:circle(gx, gy, icon_sz * 0.62, alloc_col(10, 13, 17, math.floor(a * 0.42)), CIRCLE_SEG16)
@@ -735,7 +782,7 @@ function M.new(E)
         sync_camera_ctx(now, ep, w, aim)
         local sw, sh = scr.w, scr.h
         local scale = (scr.scale and scr.scale > 0) and scr.scale or 1
-        local bw, bh = get_back_buffer(now, sw, sh, scale)
+        local bw, bh = get_back_buffer(ST.render_t or now, sw, sh, scale)
         return project_point(x, y, z, sw, sh, scale, bw, bh, camx, camy, camz, fx, fy, fz, aim.screen, 100)
     end
 
@@ -751,6 +798,7 @@ function M.new(E)
 
     return {
         has_camera = has_camera,
+        begin_frame = begin_frame,
         step = step,
         clear = clear,
         reset = reset,

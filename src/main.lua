@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.4'
+local VERSION = 'minimal_hud v3.1.8'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -36,6 +36,8 @@ local CFG = {
     -- Right minimalist HUD cluster (offsets relative to screen center in 1080p ref units)
     hud_dx = 156,
     hud_dy = 104,
+    hud_mode = 1, -- 1=3D全息投影(默认), 2=混合(右侧3D+中心弧2D), 3=原版2D平面HUD
+    holo_ui_hz = 1,
     holo_3d = true,
     holo_arc_3d = true,
     holo_tilt = 18,
@@ -52,7 +54,7 @@ local CFG = {
     show_gren = true,   range_gren = 50,
     show_supply = true, range_supply = 90,
     pickup_max = 12,
-    pickup_hz = 30,
+    pickup_hz = 0,
 
     -- Mech & Vehicle HUD (v1.1 / v1.8)
     mech_on = true,
@@ -153,7 +155,6 @@ local CFG = {
 
 local LAYER = {
     arc_sh    = 22,
-    target    = 24,
     ret_sh    = 25,
     bars_sh   = 26,
     veh_sh    = 28,
@@ -165,13 +166,18 @@ local LAYER = {
     bp_time   = 78,
     veh_ui    = 80,
     sg_icons  = 82,
-    sg_time   = 86,
-    supply    = 92,
+    target    = 90,
     field_3d  = 93,
+    supply    = 94,
+    sg_time   = 96,
 }
 local CANVAS_NAMES = { 'arc_sh', 'target', 'ret_sh', 'bars_sh', 'veh_sh', 'cmp_sh', 'ret_ui', 'hud_icons', 'cmp_ui', 'hud_nums', 'bp_time', 'veh_ui', 'sg_icons', 'sg_time', 'supply', 'field_3d' }
 
 local ST = {
+    holo_merged = false,
+    txt_style = {}, img_style = {}, img_paths = {},
+    sg_paths = {},
+    sg_styles = { {}, {}, {}, {} },
     guard = require('mods/minimal_hud/hub_guard').new(),
     fade = require('mods/minimal_hud/hud_fade').new(),
     hdr = require('mods/minimal_hud/hdr_ink').new(),
@@ -184,6 +190,8 @@ local ST = {
     opt_deadline = 0,
     epoch = nil,
     in_mission = false,
+    render_t = 0,
+    frame_seq = 0,
     -- Scene & mission settle gate
     sc_world = nil, sc_at = -1e9, sc_ok = false, sc_live = false, mission_at = -1e9,
     -- Window focus / ESC menu gate
@@ -256,6 +264,7 @@ local COL = {
     HEAT_SEC     = { 122, 236, 174 }, -- Slot 2 Secondary laser cooling (Tactical Emerald)
     HEAT_SUP     = { 196, 146, 252 }, -- Slot 3 Support laser cooling (Tactical Violet)
     FLASH        = { 250, 252, 255 },
+    CHAMBER      = { 240, 172, 82 },
 }
 
 local function finite(v)
@@ -395,6 +404,7 @@ local function make_canvases()
 end
 
 local function clear_all()
+    ST.holo_merged, ST.dedup.holo_ui = false, nil
     for i = 1, #CANVAS_NAMES do
         local name = CANVAS_NAMES[i]
         local cv = ST.canvases[name]
@@ -424,6 +434,7 @@ local function set_all_hidden(want_hide)
         end
     elseif ST.win_hidden then
         ST.win_hidden = false
+        ST.dedup.holo_ui = nil
         for i = 1, #CANVAS_NAMES do
             local name = CANVAS_NAMES[i]
             local cv = ST.canvases[name]
@@ -636,17 +647,20 @@ local function register_reticle_options(reg, toggle, slider, P_RET, T)
         'Also show the reticle for R-72, R-63CS, R-63, R-2, R-2124, R-6, R-4, R/40-K and PLAS-39. Off in every preset.',
         function(v) CFG.ret_marksman = v end)
 
-    reg('ret_show', {
+    reg('ret_timing', {
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
         label = T('准心显示时机', 'Reticle Display Timing'),
         choices = {
-            T('第三人称全时段 (腰射 + 肩射)', '3rd Person Always (Hipfire + Shoulder Aim)'),
             T('仅第三人称右键瞄准时 (默认)', '3rd Person Right-Click Aim Only (Default)'),
+            T('第三人称全时段 (腰射 + 肩射)', '3rd Person Always (Hipfire + Shoulder Aim)'),
             T('仅未开瞄腰射时', 'Un-Aimed Hipfire Only'),
         },
-        default = 2,
+        default = 1,
         description = T('控制准心在第三人称未举枪腰射与肩射举枪时的显示时机。', 'Control whether the reticle shows during hipfire, 3rd-person aim, or both.'),
-    }, function(v) CFG.ret_show_mode = clamp(math.floor(tonumber(v) or 2), 1, 3) end)
+    }, function(v)
+        local choice = tonumber(v)
+        CFG.ret_show_mode = choice == 2 and 1 or choice == 3 and 3 or 2
+    end)
 
     reg('ret_pos', {
         type = 'choice', mod = P_RET.title, mod_id = P_RET.id,
@@ -858,6 +872,7 @@ local function register_options(now)
     local T = function(zh, en) return { zh = zh, en = en } end
     local ID = 'minimal_hud.'
     local P_MAIN = { id = 'minimal_hud.main',    title = T('简约战术HUD · 主界面', 'Minimal HUD · Main') }
+    local P_HOLO = { id = 'minimal_hud.holo',    title = T('简约战术HUD · 2D/3D切换', 'Minimal HUD · 2D / 3D Mode') }
     local P_PICK = { id = 'minimal_hud.pickup',  title = T('简约战术HUD · 3D补给', 'Minimal HUD · 3D Pickups') }
     local P_VEH  = { id = 'minimal_hud.vehicle', title = T('简约战术HUD · 载具机甲', 'Minimal HUD · Vehicle & Mech') }
     local P_TETH = { id = 'minimal_hud.tether',  title = T('简约战术HUD · 标点连线', 'Minimal HUD · Waypoint Tether') }
@@ -916,7 +931,7 @@ local function register_options(now)
         choices = Presets.choices(T), description = T('选择预设以更新当前设置。', 'Select a preset to update current settings.'),
     }, function(value)
         local preset = tonumber(value)
-        CFG.preset = (preset == 2 or preset == 3 or preset == 4) and preset or 1
+        CFG.preset = (preset == 2 or preset == 3 or preset == 4 or preset == 5) and preset or 1
     end, function()
         if CFG.preset == 1 then return end
         applying = true
@@ -1009,23 +1024,6 @@ local function register_options(now)
         '相对屏幕中心的垂直偏移。', 'Right HUD cluster vertical offset from screen center.',
         function(n) CFG.hud_dy = n end)
 
-    toggle('holo_3d', P_MAIN, '类3D全息人物投影模式', '3D Diegetic Character Projection', true,
-        '将右侧面板锚定在角色旁。', 'Anchor the right HUD cluster beside your character.',
-        function(value) CFG.holo_3d = value end)
-
-    toggle('holo_arc_3d', P_MAIN, '弧形弹药条 3D 投影 (瞄准平滑回中)', '3D Projected Curved Arc (Centers on Aim)', true,
-        '非瞄准时将弧形弹药/热量条以 3D 投影锚定在角色旁，举枪瞄准时平滑回到屏幕中心。',
-        'Projects the curved ammo/heat arc in 3D beside your diver during hipfire and smoothly glides it back to screen center while aiming.',
-        function(v) CFG.holo_arc_3d = v end)
-
-    slider('holo_tilt', P_MAIN, '3D 投影透视倾角 (°)', '3D Projection Perspective Tilt (deg)', 0, 30, 2, 18,
-        '调整面板的透视倾角。', 'Adjust the perspective angle of the projected HUD.',
-        function(value) CFG.holo_tilt = value end)
-
-    slider('holo_follow', P_MAIN, '3D 投影惯性跟随强度 (%)', '3D Inertial Sway & Turn Coupling (%)', 0, 100, 10, 60,
-        '调整镜头摆动和身体转向的影响。', 'Adjust camera sway and torso turn influence.',
-        function(value) CFG.holo_follow = value end)
-
     toggle('only_lo_sg', P_MAIN, '战备行仅显示本局携行战备', 'Show Mission Loadout Stratagems Only', true,
         '开启：仅显示本局携带的 4 槽战备（含补给）；关闭：追加显示其它任务配发战备。', 'On: show your 4 equipped loadout stratagems (plus Resupply); Off: include other mission-granted stratagems.',
         function(v) CFG.only_loadout_sg = v end)
@@ -1041,6 +1039,53 @@ local function register_options(now)
     toggle('bp_boost', P_MAIN, '动态背包高频丝滑刷新 (24 Hz)', 'High-Rate Dynamic Backpack Bars (24 Hz)', true,
         '背负悬浮/喷气/护盾/传送背包或护卫犬时按需拉高背包刷新率至 24 Hz，换回弹药包或离局时自动恢复省电。', 'Dynamically boosts Data Hub backpack rate to 24 Hz only while wearing active mobility/shield/drone packs; auto-revokes otherwise.',
         function(v) CFG.bp_boost_hz = v end)
+
+    -- 2D / 3D HUD Mode Page
+    reg('hud_mode', {
+        type = 'choice', mod = P_HOLO.title, mod_id = P_HOLO.id,
+        label = T('HUD 显示模式 (原版 2D / 3D 全息)', 'HUD Display Mode (Classic 2D / 3D Holo)'),
+        choices = {
+            T('3D 全息投影 HUD (默认)', '3D Holographic HUD (Default)'),
+            T('混合模式 (右侧 3D + 中心弧 2D)', 'Hybrid (3D Panel + 2D Center Arc)'),
+            T('原版 2D 平面 HUD (经典固定)', 'Classic 2D Flat HUD (Fixed Screen)'),
+        },
+        default = 1,
+        description = T(
+            '一键切换原版 2D 固定 HUD 与 3D 人物全息投影 HUD（含仅右侧 3D 混合模式）；其余性能优化全部保留。',
+            'Switch between Classic 2D flat HUD and 3D diegetic holographic HUD (or 3D right panel + 2D center arc). All performance optimizations remain active.'
+        ),
+    }, function(v)
+        local n = tonumber(v) or 1
+        n = (n == 2 or n == 3) and n or 1
+        CFG.hud_mode = n
+        CFG.holo_3d = (n ~= 3)
+        CFG.holo_arc_3d = (n == 1)
+        ST.dedup = {}
+    end)
+
+    reg('holo_ui_hz', {
+        type = 'choice', mod = P_HOLO.title, mod_id = P_HOLO.id,
+        label = T('3D 投影文字刷新模式', '3D Projection UI Refresh'),
+        choices = {
+            T('原生同步 · 丝滑优先 (推荐)', 'Native Sync (Smooth, Default)'),
+            T('均衡限频 · 60 Hz (省性能)', 'Balanced 60 Hz (Lower CPU)'),
+            T('极限省性能 · 30 Hz', 'Max Performance (30 Hz)'),
+        },
+        default = 1,
+        description = T('原生同步让移动更流畅；限制至 60 Hz 或 30 Hz 可降低 CPU 占用。',
+            'Native Sync keeps motion smooth. Limit updates to 60 Hz or 30 Hz to reduce CPU use.'),
+    }, function(value)
+        CFG.holo_ui_hz = clamp(math.floor(tonumber(value) or 1), 1, 3)
+        ST.dedup = {}
+    end)
+
+    slider('holo_tilt', P_HOLO, '3D 投影透视倾角 (°)', '3D Projection Perspective Tilt (deg)', 0, 30, 2, 18,
+        '仅 3D 模式下生效：调整全息面板的透视倾角。', '3D mode only: adjust the perspective tilt angle of the projected HUD.',
+        function(value) CFG.holo_tilt = value end)
+
+    slider('holo_follow', P_HOLO, '3D 投影惯性跟随强度 (%)', '3D Inertial Sway & Turn Coupling (%)', 0, 100, 10, 60,
+        '仅 3D 模式下生效：调整镜头摆动和身体转向的惯性跟随。', '3D mode only: adjust camera sway and torso turn coupling.',
+        function(value) CFG.holo_follow = value end)
 
     -- 3D Pickups Page
     toggle('pickup_on', P_PICK, '启用周围 3D 补给标记', 'Enable 3D Pickup Markers', true,
@@ -1082,11 +1127,11 @@ local function register_options(now)
     reg('pickup_hz', {
         type = 'choice', mod = P_PICK.title, mod_id = P_PICK.id,
         label = T('3D 标记追踪刷新率', '3D Marker Update Rate'),
-        choices = { T('30 Hz (省性能推荐)', '30 Hz (Low CPU)'), T('60 Hz (丝滑跟随)', '60 Hz (Full FPS)') },
-        default = 1,
-        description = T('30 Hz 在移动视角时省一半重绘开销，镜头静止时均为 0 Hz。', '30 Hz halves redraw cost during camera motion; 0 Hz when camera is still.'),
+        choices = { T('30 Hz (省性能)', '30 Hz (Low CPU)'), T('原生满帧 (丝滑无拖影)', 'Native FPS (Zero Lag)') },
+        default = 2,
+        description = T('30 Hz 降低移动视角时的重绘开销；原生满帧每渲染帧实时跟随，消除拖影；镜头静止时均为 0 Hz。', '30 Hz lowers redraw cost during motion; Native FPS tracks every render frame with zero ghosting; 0 Hz when still.'),
     }, function(v)
-        CFG.pickup_hz = (tonumber(v) == 2) and 60 or 30
+        CFG.pickup_hz = (tonumber(v) == 2) and 0 or 30
     end)
 
     -- Vehicle & Mech Page (v1.1)
@@ -1313,6 +1358,21 @@ local function cooling_strip(cv, ws, plane, radius, sc, now)
         ws.bg_heat2_locked == true, ws.bg_heat2_flash, multi, plane, radius + 8.8 * sc, radius + 11.0 * sc, now)
 end
 
+local arc_cos, arc_sin = {}, {}
+local function cache_arc_angles(start_angle, span, count)
+    local step = span / count
+    for index = 0, count do
+        local angle = (start_angle - index * step) * (math.pi / 180)
+        arc_cos[index], arc_sin[index] = math.cos(angle), math.sin(angle)
+    end
+end
+
+local function arc_slices(cv, plane, inner, outer, count, color)
+    for index = 1, count do
+        plane.arc_quad_cs(cv, inner, outer, arc_cos[index-1], arc_sin[index-1], arc_cos[index], arc_sin[index], color)
+    end
+end
+
 local function draw_center_arc(cv, plane, scr, ws, sc, now)
     if not cv then return end
     local show = (CFG.arc_show ~= false) and ws.visible and (ws.arc_mode ~= 'hidden')
@@ -1331,17 +1391,17 @@ local function draw_center_arc(cv, plane, scr, ws, sc, now)
     local marks = show and CFG.stage_arc ~= false and ws.stage_marks
     local paused = marks and ws.stage_active == 'paused'
 
+    local gap, step_a
     if show then
         local mode = ws.arc_mode
         if mode == 'ballistic' then
             local N = clamp(math.floor(ws.cells_total or 1), 1, 40)
-            local gap = (N == 1) and 0 or ((N <= 16) and 1.6 or 0.9)
-            local step_a = SPAN / N
+            gap = (N == 1) and 0 or ((N <= 16) and 1.6 or 0.9)
+            step_a = SPAN / N
             local sub = ws.mode_icon1 == 'solo_silo' and 40 or math.max(1, math.min(8, math.floor(40 / N)))
             local filled = clamp(ws.cells_filled or 0, 0, N)
             local f_rgb = (ws.alert == 'red' and COL.DANGER)
                        or (ws.alert == 'warn' and COL.WARN)
-                       or (ws.over_cap and COL.FLASH)
                        or COL.WHITE
             local col_trk_aa, col_trk = aa_pair(COL.TRACK, 92)
             local col_fil_aa, col_fil = aa_pair(f_rgb, 235)
@@ -1351,45 +1411,19 @@ local function draw_center_arc(cv, plane, scr, ws, sc, now)
                 local ca1 = A_START - i * step_a + (i == N and 0 or gap * 0.5)
                 if ca0 > ca1 + 0.05 then
                     local cell_span = ca0 - ca1
-                    -- Track AA halo + crisp core slices
-                    for s = 1, sub do
-                        if trk_h_used < 40 then
-                            local sa0 = ca0 - (s - 1) * (cell_span / sub)
-                            local sa1 = ca0 - s * (cell_span / sub)
-                            plane.arc_quad(cv, r_in_aa, r_out_aa, sa0, sa1, col_trk_aa)
-                            trk_h_used = trk_h_used + 1
-                        end
-                    end
-                    for s = 1, sub do
-                        if trk_used < 40 then
-                            local sa0 = ca0 - (s - 1) * (cell_span / sub)
-                            local sa1 = ca0 - s * (cell_span / sub)
-                            plane.arc_quad(cv, r_in, r_out, sa0, sa1, col_trk)
-                            trk_used = trk_used + 1
-                        end
-                    end
-                    -- Fill AA halo + crisp core slices
+                    cache_arc_angles(ca0, cell_span, sub)
+                    local track_count = math.min(sub, 40 - trk_used)
+                    arc_slices(cv, plane, r_in_aa, r_out_aa, track_count, col_trk_aa)
+                    arc_slices(cv, plane, r_in, r_out, track_count, col_trk)
+                    trk_h_used, trk_used = trk_h_used + track_count, trk_used + track_count
                     local cell_fill = clamp(filled - (i - 1), 0, 1)
                     if cell_fill > 0.01 then
-                        local f_end = ca0 - cell_span * cell_fill
-                        local f_span = ca0 - f_end
-                        local f_sub = math.max(1, math.ceil(sub * cell_fill))
-                        for s = 1, f_sub do
-                            if fil_h_used < 40 then
-                                local sa0 = ca0 - (s - 1) * (f_span / f_sub)
-                                local sa1 = ca0 - s * (f_span / f_sub)
-                                plane.arc_quad(cv, r_in_aa, r_out_aa, sa0, sa1, col_fil_aa)
-                                fil_h_used = fil_h_used + 1
-                            end
-                        end
-                        for s = 1, f_sub do
-                            if fil_used < 40 then
-                                local sa0 = ca0 - (s - 1) * (f_span / f_sub)
-                                local sa1 = ca0 - s * (f_span / f_sub)
-                                plane.arc_quad(cv, r_in, r_out, sa0, sa1, col_fil)
-                                fil_used = fil_used + 1
-                            end
-                        end
+                        local f_sub = math.ceil(sub * cell_fill)
+                        if cell_fill < 1 then cache_arc_angles(ca0, cell_span * cell_fill, f_sub) end
+                        local fill_count = math.min(f_sub, 40 - fil_used)
+                        arc_slices(cv, plane, r_in_aa, r_out_aa, fill_count, col_fil_aa)
+                        arc_slices(cv, plane, r_in, r_out, fill_count, col_fil)
+                        fil_h_used, fil_used = fil_h_used + fill_count, fil_used + fill_count
                     end
                 end
             end
@@ -1527,6 +1561,20 @@ local function draw_center_arc(cv, plane, scr, ws, sc, now)
             plane.arc_quad(cv, paused and r_out + 0.6 * sc or r_in - 0.8 * sc,
                 r_out + (paused and 3.2 or 2.0) * sc, angle + 0.75, angle - 0.75, color)
             tick_used = tick_used + 1
+        end
+    end
+    if show and ws.arc_mode == 'ballistic' and ws.over_cap == true and tick_used <= 6 then
+        local c0, c_span = A_END - gap, clamp(step_a - gap, 2.2, 6.8)
+        local halo, core = aa_pair(COL.CHAMBER, 232)
+        if tick_used <= 4 then
+            cache_arc_angles(c0, c_span, 2)
+            arc_slices(cv, plane, r_in_aa, r_out_aa, 2, halo)
+            arc_slices(cv, plane, r_in, r_out, 2, core)
+            tick_used = tick_used + 4
+        else
+            plane.arc_quad(cv, r_in_aa, r_out_aa, c0, c0 - c_span, halo)
+            plane.arc_quad(cv, r_in, r_out, c0, c0 - c_span, core)
+            tick_used = tick_used + 2
         end
     end
     cooling_strip(cv, ws, plane, r_out, sc, now)
@@ -1780,17 +1828,31 @@ local function icon_box(plane, lu, lv, width, height, sc)
     return cx - width * 0.5, cy - height * 0.5, width, height
 end
 
-local function cluster_image(cv, plane, sc, name, lu, lv, width, height, style)
-    local px, py, wide, tall = icon_box(plane, lu, lv, width, height, sc)
-    cv:image(name, px, py, wide, tall, style)
+local function img_path(slug)
+    local path = ST.img_paths[slug]
+    if not path then
+        path = 'mods/minimal_hud/img/' .. slug
+        ST.img_paths[slug] = path
+    end
+    return path
 end
 
-local function cluster_text(cv, plane, sc, text, lu, lv, style, shadow)
+local function cluster_image(cv, plane, sc, slug, lu, lv, width, height, color)
+    local px, py, wide, tall = icon_box(plane, lu, lv, width, height, sc)
+    ST.img_style.color = color
+    cv:image(img_path(slug), px, py, wide, tall, ST.img_style)
+end
+
+local function put_text(cv, text, px, py, size, color, align, max_width)
+    local style = ST.txt_style
+    style.size, style.color, style.align, style.max_width = size, color, align, max_width
+    cv:text(text, px, py, style)
+end
+
+local function cluster_text(cv, plane, sc, text, lu, lv, size, color, align, max_width, shadow)
     local px, py, local_sc = plane.pt(lu, lv)
     local ratio = local_sc / sc
-    style.size = style.size * ratio
-    if style.max_width then style.max_width = style.max_width * ratio end
-    cv:text(text, px + (shadow or 0), py + (shadow or 0), style)
+    put_text(cv, text, px + (shadow or 0), py + (shadow or 0), size * ratio, color, align, max_width and max_width * ratio)
 end
 
 local function sg_slot_geom(cluster_w, sg_n, sc, bp_active)
@@ -1808,15 +1870,8 @@ local function sg_slot_geom(cluster_w, sg_n, sc, bp_active)
 end
 
 -- Layer 82: Deduped Stratagem Icons (white default; light-gray base + 16-slice bottom-up white reveal on cooldown)
-local function draw_sg_icons(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
-    if not cv then return end
-    if sg_n <= 0 then
-        if ST.dedup.sg_icons ~= '' then
-            cv:clear()
-            ST.dedup.sg_icons = ''
-        end
-        return
-    end
+local function sg_icon_key(sg_items, sg_n)
+    if sg_n <= 0 then return '' end
     local kb = ST.str_buf
     for i = 1, sg_n do
         local s = sg_items[i]
@@ -1830,40 +1885,50 @@ local function draw_sg_icons(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active
         end
     end
     for i = sg_n + 1, #kb do kb[i] = nil end
-    local key = string.format('%s|%s|%s', plane.ui_sig, bp_active and '1' or '0', table.concat(kb, ','))
-    key = key .. '|A' .. ST.fade.out.right_q
-    if ST.dedup.sg_icons == key then return end
-    ST.dedup.sg_icons = key
+    return table.concat(kb, ',')
+end
 
+local function sg_paths(slug)
+    local paths = ST.sg_paths[slug]
+    if not paths then
+        local base = img_path(slug)
+        paths = { [0] = base }
+        for index = 1, 16 do paths[index] = base .. '_s' .. index end
+        ST.sg_paths[slug] = paths
+    end
+    return paths
+end
+
+local function draw_sg_icons(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
+    local styles = ST.sg_styles
+    styles[1].color, styles[2].color = p_col(168, 174, 182, 148), rgba(COL.WHITE, 248)
+    styles[3].color, styles[4].color = p_col(112, 118, 126, 98), rgba(COL.WHITE, 238)
     local row, size, step_x = sg_slot_geom(cluster_w, sg_n, sc, bp_active)
-    cv:begin()
     for i = 1, sg_n do
         local s = sg_items[i]
+        local paths = sg_paths(s.slug)
         local sx, sg_y, sz = icon_box(plane, (i - 1) * step_x, row, size, size, sc)
         if s.cooling then
             -- Light tactical gray base silhouette (cleanly distinct from bright white reveal)
-            cv:image('mods/minimal_hud/img/' .. s.slug, sx, sg_y, sz, sz, { color = p_col(168, 174, 182, 148) })
+            cv:image(paths[0], sx, sg_y, sz, sz, styles[1])
             -- Crisp white bottom-up reveal strictly matching the icon's alpha silhouette
             local st = clamp(math.floor(clamp(s.ready_frac, 0, 1) * 16 + 0.5), 0, 16)
             for k = 1, st do
                 local y_top = sg_y + sz * (16 - k) / 16
                 local y_bot = sg_y + sz * (17 - k) / 16
                 local h_k = (y_bot - y_top) + ((k > 1) and 0.35 or 0)
-                cv:image('mods/minimal_hud/img/' .. s.slug .. '_s' .. tostring(k), sx, y_top, sz, h_k,
-                         { color = rgba(COL.WHITE, 248) })
+                cv:image(paths[k], sx, y_top, sz, h_k,
+                         styles[2])
             end
         elseif s.exhausted then
-            cv:image('mods/minimal_hud/img/' .. s.slug, sx, sg_y, sz, sz, { color = p_col(112, 118, 126, 98) })
+            cv:image(paths[0], sx, sg_y, sz, sz, styles[3])
         else
-            cv:image('mods/minimal_hud/img/' .. s.slug, sx, sg_y, sz, sz, { color = rgba(COL.WHITE, 238) })
+            cv:image(paths[0], sx, sg_y, sz, sz, styles[4])
         end
     end
-    cv:finish()
 end
 
--- Layer 86: Deduped Cooldown Timer Text + Top-Right Remaining Uses Badges (Eagle / Orbital Laser / Mechs / etc.)
-local function draw_sg_time(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
-    if not cv then return end
+local function sg_time_key(sg_items, sg_n)
     local kb = ST.str_buf
     local any = false
     for i = 1, sg_n do
@@ -1874,39 +1939,32 @@ local function draw_sg_time(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
         if t ~= '' or u ~= '' then any = true end
     end
     for i = sg_n + 1, #kb do kb[i] = nil end
-    if not any then
-        if ST.dedup.sg_time ~= '' then cv:clear(); ST.dedup.sg_time = '' end
-        return
-    end
-    local key = string.format('%s:%d|%s|%s', plane.ui_sig, sg_n, bp_active and '1' or '0', table.concat(kb, ','))
-    key = key .. '|A' .. ST.fade.out.right_q
-    if ST.dedup.sg_time == key then return end
-    ST.dedup.sg_time = key
+    return any and table.concat(kb, ',') or ''
+end
 
+local function draw_sg_time(cv, plane, cluster_w, sg_items, sg_n, sc, bp_active)
     local sg_y, sz, step = sg_slot_geom(cluster_w, sg_n, sc, bp_active)
     local ty = sg_y + sz + 3.0 * sc
     local tsz = 11 * sc
     local u_sz = 10.5 * sc
     local uy = sg_y - 4.0 * sc
-    cv:begin()
     for i = 1, sg_n do
         local s = sg_items[i]
         local sx = (i - 1) * step
         if s.cooling and s.timer_str ~= '' then
             local cx = sx + sz * 0.5
-            cluster_text(cv, plane, sc, s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-            cluster_text(cv, plane, sc, s.timer_str, cx, ty, { size = tsz, align = 'center', color = rgba(COL.WHITE, 232) })
+            cluster_text(cv, plane, sc, s.timer_str, cx, ty, tsz, rgba(COL.SHADOW, COL.SHADOW[4]), 'center', nil, 1)
+            cluster_text(cv, plane, sc, s.timer_str, cx, ty, tsz, rgba(COL.WHITE, 232), 'center')
         end
         if s.show_uses and s.uses ~= nil then
             local u_txt = 'x' .. tostring(s.uses)
             local u_rgb = (s.uses <= 0) and COL.DANGER or ((s.uses == 1) and COL.WARN or COL.WHITE)
             local u_a = (s.uses <= 0) and 238 or ((s.uses == 1) and 244 or 242)
             local ux = sx + sz + 1.5 * sc
-            cluster_text(cv, plane, sc, u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-            cluster_text(cv, plane, sc, u_txt, ux, uy, { size = u_sz, align = 'right', color = rgba(u_rgb, u_a) })
+            cluster_text(cv, plane, sc, u_txt, ux, uy, u_sz, rgba(COL.SHADOW, COL.SHADOW[4]), 'right', nil, 1)
+            cluster_text(cv, plane, sc, u_txt, ux, uy, u_sz, rgba(u_rgb, u_a), 'right')
         end
     end
-    cv:finish()
 end
 
 local function format_bp_timer(sec)
@@ -1918,13 +1976,8 @@ local function format_bp_timer(sec)
 end
 
 -- Layer 78: Deduped Backpack Cooldown / Cooling Timer right beside Backpack bar
-local function draw_bp_time(cv, plane, cluster_w, bp_mob, sc)
-    if not cv then return end
-    if not (bp_mob and bp_mob.active) then
-        if ST.dedup.bp_time ~= '' then cv:clear(); ST.dedup.bp_time = '' end
-        return
-    end
-
+local function bp_time_key(bp_mob)
+    if not (bp_mob and bp_mob.active) then return '' end
     local txt = ''
     local tone = 'white'
     if bp_mob.kind == 'jump' then
@@ -2010,16 +2063,11 @@ local function draw_bp_time(cv, plane, cluster_w, bp_mob, sc)
         end
     end
 
-    if txt == '' then
-        if ST.dedup.bp_time ~= '' then cv:clear(); ST.dedup.bp_time = '' end
-        return
-    end
+    if txt == '' then return '' end
+    return txt .. ':' .. tone, txt, tone
+end
 
-    local key = string.format('%s|%s|%s', plane.ui_sig, txt, tone)
-    key = key .. '|A' .. ST.fade.out.right_q
-    if ST.dedup.bp_time == key then return end
-    ST.dedup.bp_time = key
-
+local function draw_bp_time(cv, plane, cluster_w, txt, tone, sc)
     local fg = (tone == 'danger') and COL.DANGER
             or ((tone == 'warn') and COL.WARN
             or ((tone == 'thrust') and COL.THRUST
@@ -2027,10 +2075,8 @@ local function draw_bp_time(cv, plane, cluster_w, bp_mob, sc)
     local tx = cluster_w + 5 * sc
     local ty = 40.5 * sc
     local tsz = 11 * sc
-    cv:begin()
-    cluster_text(cv, plane, sc, txt, tx, ty, { size = tsz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-    cluster_text(cv, plane, sc, txt, tx, ty, { size = tsz, color = rgba(fg, 232) })
-    cv:finish()
+    cluster_text(cv, plane, sc, txt, tx, ty, tsz, rgba(COL.SHADOW, COL.SHADOW[4]), nil, nil, 1)
+    cluster_text(cv, plane, sc, txt, tx, ty, tsz, rgba(fg, 232))
 end
 
 -- Layer 64: Deduped Row 1 Icons (Tilted Mag Icon + Mode Icons OR Held Stratagem Icon) & Consumables Icons
@@ -2046,14 +2092,12 @@ local MODE_TEXT = {
     mode_deploy = { '部署', 'DEPLOY' }, mode_detonate = { '引爆', 'DETONATE' },
 }
 
-local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc)
-    if not cv then return end
+local function hud_keys(plane, ws, cons, held_sg)
     local show_ball = (held_sg and held_sg.active) == true
     local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
     local show_c = (cons and cons.valid) == true
     if not show_wpn and not show_ball and not show_c then
-        if ST.dedup.hud_icons ~= '' then cv:clear(); ST.dedup.hud_icons = '' end
-        return
+        return '', ''
     end
     local s_str = show_c and tostring(cons.stims) or ''
     local g_str = show_c and tostring(cons.grens) or ''
@@ -2062,25 +2106,33 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
         cons.stims <= 0 and '0' or '1', cons.grens <= 0 and '0' or '1', n_slug) or '-'
     local digits = #(ws.rounds_str or '')
     local b_key = show_ball and ('B:' .. tostring(held_sg.slug or '')) or '-'
-    local key = string.format('%s:%d|%s|%s|%s|%s|%s|%s|%s|%s',
-        plane.ui_sig, digits,
+    local icons = string.format('%d|%s|%s|%s|%s|%s|%s|%s', digits,
         show_wpn and 'W' or '-',
         b_key,
         ws.show_mags and ((ws.mag_icon or 'ui_mag') .. ':' .. tostring(#(ws.mags_str or ''))) or '-',
         tostring(ws.mode_icon1 or '') .. ':' .. tostring(CFG.lang) .. ':' .. (ws.rpm_text or ''), tostring(ws.mode_icon2 or ''),
         ws.mode_unsafe and 'U' or 'S',
-        bp_active and '1' or '0',
         c_key)
-    key = key .. '|A' .. ST.fade.out.right_q
-    if ST.dedup.hud_icons == key then return end
+    local numbers = string.format('%s|%s|%s|%s|%s|%s|%s|%s',
+        show_wpn and 'W' or '-', show_ball and ('B:' .. tostring(held_sg.name or '')) or '-',
+        ws.rounds_str or '', ws.show_mags and (ws.mags_str or '') or '-',
+        ws.alert or 'normal', ws.mags_low and 'L' or 'N', s_str, g_str)
+    local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
+    if label ~= '' then
+        numbers = numbers .. '|' .. label .. (ws.bg_heat_show and ':hot' or ':cold')
+            .. '|C' .. ST.fade.out.arc_q .. '|P' .. plane.arc_ui_sig
+    end
+    return icons, numbers, show_ball, show_wpn, show_c, s_str, g_str, n_slug, digits, label
+end
 
-    cv:begin()
+local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc,
+                              show_ball, show_wpn, show_c, s_str, g_str, n_slug, digits)
     if show_ball then
         if held_sg.slug then
             local ic_sz = 18 * sc
             local m1_x = cluster_w - ic_sz - 1 * sc
             local m_y = 3.5 * sc
-            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. held_sg.slug, m1_x, m_y, ic_sz, ic_sz, { color = rgba(COL.WHITE, 238) })
+            cluster_image(cv, plane, sc, held_sg.slug, m1_x, m_y, ic_sz, ic_sz, rgba(COL.WHITE, 238))
         end
     elseif show_wpn then
         -- Weapon-specific minimalist magazine icon immediately after rounds number
@@ -2088,7 +2140,7 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
             local mag_x = (digits * 13.5 + 6.5) * sc
             local mag_y = 4.5 * sc
             local m_col = ws.mags_low and rgba(COL.WARN, 232) or rgba(COL.MUTED, 218)
-            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. (ws.mag_icon or 'ui_mag'), mag_x, mag_y, 14 * sc, 15 * sc, { color = m_col })
+            cluster_image(cv, plane, sc, (ws.mag_icon or 'ui_mag'), mag_x, mag_y, 14 * sc, 15 * sc, m_col)
         end
         -- Right-aligned weapon mode icon(s)
         local m1 = ws.mode_icon1
@@ -2097,9 +2149,9 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
         local m_y = 3.5 * sc
         local m1_col = ws.mode_unsafe and rgba(COL.DANGER, 240) or rgba(COL.WHITE, 224)
         if m1 then
-            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. m1, m1_x, m_y, ic_sz, ic_sz, { color = m1_col })
+            cluster_image(cv, plane, sc, m1, m1_x, m_y, ic_sz, ic_sz, m1_col)
         else
-            cluster_text(cv, plane, sc, '—', m1_x + ic_sz / 2, m_y + 2 * sc, { size = 12 * sc, align = 'center', color = rgba(COL.MUTED, 176) })
+            cluster_text(cv, plane, sc, '—', m1_x + ic_sz / 2, m_y + 2 * sc, 12 * sc, rgba(COL.MUTED, 176), 'center')
         end
         local label = MODE_TEXT[m1]
         local ammo_first = m1 == 'mode_aphet' or m1 == 'mode_flak'
@@ -2110,8 +2162,8 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
             local top = 5.5 * sc
             local room = m1_x - left - 4 * sc
             local size = (CFG.lang == 2 and 12 or 14) * sc
-            cluster_text(cv, plane, sc, name, left, top, {size = size, max_width = room, color = rgba(COL.SHADOW, COL.SHADOW[4])}, 1)
-            cluster_text(cv, plane, sc, name, left, top, {size = size, max_width = room, color = m1_col})
+            cluster_text(cv, plane, sc, name, left, top, size, rgba(COL.SHADOW, COL.SHADOW[4]), nil, room, 1)
+            cluster_text(cv, plane, sc, name, left, top, size, m1_col, nil, room)
         elseif label or ws.rpm_text then
             local right = m1_x - (ws.mode_icon2 and secondary_size + 7 * sc or 3 * sc)
             local room = right - (digits * 13.5 + (ws.show_mags and 26 + #(ws.mags_str or '') * 9 or 5)) * sc
@@ -2121,13 +2173,13 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
                 if m1 == 'mode_aphet' and CFG.lang ~= 2 then
                     if room >= 60 * sc then size = math.min(size, room / 7.2) else text = '穿甲高爆' end
                 end
-                cluster_text(cv, plane, sc, text, right, m_y + 3 * sc, {size = size, align = 'right', max_width = room, color = m1_col})
+                cluster_text(cv, plane, sc, text, right, m_y + 3 * sc, size, m1_col, 'right', room)
             end
         end
         if ws.mode_icon2 then
-            cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. ws.mode_icon2, m1_x - secondary_size - 4 * sc,
+            cluster_image(cv, plane, sc, ws.mode_icon2, m1_x - secondary_size - 4 * sc,
                      m_y + (ic_sz - secondary_size) / 2, secondary_size, secondary_size,
-                     { color = rgba(COL.MUTED, 215) })
+                     rgba(COL.MUTED, 215))
         end
     end
 
@@ -2142,50 +2194,20 @@ local function draw_hud_icons(cv, plane, cluster_w, ws, cons, held_sg, bp_active
         local s_ic_x = s_num_x - s_ic_w - 3 * sc
         local s_col = (cons.stims <= 0) and rgba(COL.DANGER, 224) or rgba(COL.WHITE, 226)
         local g_col = (cons.grens <= 0) and rgba(COL.DANGER, 224) or rgba(COL.MUTED, 224)
-        cluster_image(cv, plane, sc, 'mods/minimal_hud/img/stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, { color = s_col })
-        cluster_image(cv, plane, sc, 'mods/minimal_hud/img/' .. n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, { color = g_col })
+        cluster_image(cv, plane, sc, 'stim', s_ic_x, cons_y + 0.5 * sc, s_ic_w, s_ic_h, s_col)
+        cluster_image(cv, plane, sc, n_slug, g_ic_x, cons_y, g_ic_w, g_ic_h, g_col)
     end
-    cv:finish()
-    ST.dedup.hud_icons = key
 end
 
--- Layer 70: Deduped Row 1 Numbers (Rounds + Mags OR Held Stratagem Name) & Consumables Counts
-local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc)
-    if not cv then return end
-    local show_ball = (held_sg and held_sg.active) == true
-    local show_wpn = (ws.visible == true) and (not ws.holding_item) and (not show_ball)
-    local show_c = (cons and cons.valid) == true
-    if not show_wpn and not show_ball and not show_c then
-        if ST.dedup.hud_nums ~= '' then cv:clear(); ST.dedup.hud_nums = '' end
-        return
-    end
-    local s_str = show_c and tostring(cons.stims) or ''
-    local g_str = show_c and tostring(cons.grens) or ''
-    local b_key = show_ball and ('B:' .. tostring(held_sg.name or '')) or '-'
-    local key = string.format('%s|%s|%s|%s|%s|%s|%s|%s|%s|%s',
-        plane.ui_sig,
-        show_wpn and 'W' or '-',
-        b_key,
-        ws.rounds_str or '', ws.show_mags and (ws.mags_str or '') or '-',
-        ws.alert or 'normal', ws.mags_low and 'L' or 'N',
-        bp_active and '1' or '0',
-        s_str, g_str)
-    local label = show_wpn and CFG.arc_show and CFG.stage_arc and Stages.format_label(ws) or ''
-    key = key .. '|' .. label
-    if label ~= '' then key = key .. (ws.bg_heat_show and ':hot' or ':cold') end
-    key = key .. '|A' .. ST.fade.out.right_q
-    if label ~= '' then key = key .. '|C' .. ST.fade.out.arc_q .. '|P' .. plane.arc_ui_sig end
-    if ST.dedup.hud_nums == key then return end
-    ST.dedup.hud_nums = key
-
-    cv:begin()
+local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active, sc,
+                             show_ball, show_wpn, show_c, s_str, g_str, label)
     if label ~= '' then
         opacity = ST.fade.out.arc_q / 100
         local oy_lbl = ((ws.bg_heat_show and CFG.bg_heat ~= false and 12 or 6) + CFG.arc_radius) * sc
         local lx, ly, lsc = plane.arc_pt(0, oy_lbl)
         local lsz = 10 * lsc
-        cv:text(label, lx + 1, ly + 1, { size = lsz, align = 'center', color = rgba(COL.SHADOW, COL.SHADOW[4]) })
-        cv:text(label, lx, ly, { size = lsz, align = 'center', color = rgba(COL.WHITE, 215) })
+        put_text(cv, label, lx + 1, ly + 1, lsz, rgba(COL.SHADOW, COL.SHADOW[4]), 'center')
+        put_text(cv, label, lx, ly, lsz, rgba(COL.WHITE, 215), 'center')
         opacity = ST.fade.out.right_q / 100
     end
     if show_ball then
@@ -2193,8 +2215,8 @@ local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active,
             local b_sz = (#held_sg.name > 18) and (13 * sc) or (15 * sc)
             local b_y = 5.5 * sc
             local max_w = cluster_w - 24 * sc
-            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, { size = b_sz, max_width = max_w, color = rgba(COL.WHITE, 242) })
+            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, b_sz, rgba(COL.SHADOW, COL.SHADOW[4]), nil, max_w, 1)
+            cluster_text(cv, plane, sc, held_sg.name, 0, b_y, b_sz, rgba(COL.WHITE, 242), nil, max_w)
         end
     elseif show_wpn then
         local r_rgb = (ws.alert == 'red' or ws.alert == 'overheat') and COL.DANGER
@@ -2204,15 +2226,15 @@ local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active,
         local digits = #(ws.rounds_str or '')
 
         -- Remaining rounds (or heat %)
-        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, { size = 23 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, { size = 23 * sc, color = rgba(r_rgb, 240) })
+        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, 23 * sc, rgba(COL.SHADOW, COL.SHADOW[4]), nil, nil, 1)
+        cluster_text(cv, plane, sc, ws.rounds_str, 0, 0, 23 * sc, rgba(r_rgb, 240))
 
         -- Remaining magazines right of tilted mag icon
         if ws.show_mags and ws.mags_str ~= '' then
             local mx = (digits * 13.5 + 22) * sc
             local my = 6.5 * sc
-            cluster_text(cv, plane, sc, ws.mags_str, mx, my, { size = 14 * sc, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-            cluster_text(cv, plane, sc, ws.mags_str, mx, my, { size = 14 * sc, color = rgba(m_rgb, 226) })
+            cluster_text(cv, plane, sc, ws.mags_str, mx, my, 14 * sc, rgba(COL.SHADOW, COL.SHADOW[4]), nil, nil, 1)
+            cluster_text(cv, plane, sc, ws.mags_str, mx, my, 14 * sc, rgba(m_rgb, 226))
         end
     end
 
@@ -2227,12 +2249,69 @@ local function draw_hud_nums(cv, plane, cluster_w, ws, cons, held_sg, bp_active,
         local n_sz = 13.5 * sc
         local s_rgb = (cons.stims <= 0) and COL.DANGER or COL.WHITE
         local g_rgb = (cons.grens <= 0) and COL.DANGER or COL.WHITE
-        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, { size = n_sz, color = rgba(s_rgb, 236) })
-        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, { size = n_sz, color = rgba(COL.SHADOW, COL.SHADOW[4]) }, 1)
-        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, { size = n_sz, color = rgba(g_rgb, 236) })
+        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, n_sz, rgba(COL.SHADOW, COL.SHADOW[4]), nil, nil, 1)
+        cluster_text(cv, plane, sc, s_str, s_num_x, n_y, n_sz, rgba(s_rgb, 236))
+        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, n_sz, rgba(COL.SHADOW, COL.SHADOW[4]), nil, nil, 1)
+        cluster_text(cv, plane, sc, g_str, g_num_x, n_y, n_sz, rgba(g_rgb, 236))
     end
-    cv:finish()
+end
+
+local flat_sections = { 'hud_icons', 'hud_nums', 'bp_time', 'sg_icons' }
+
+local function ui_section(merged, prefix, name, key, draw, ...)
+    if merged then
+        if key ~= '' then draw(merged, ...) end
+        return
+    end
+    local cv = ST.canvases[name]
+    if not cv then return end
+    if key ~= '' then key = prefix .. key end
+    if ST.dedup[name] == key then return end
+    if key == '' then
+        cv:clear()
+    else
+        cv:begin()
+        draw(cv, ...)
+        cv:finish()
+    end
+    ST.dedup[name] = key
+end
+
+local function draw_right_ui(plane, cluster_w, ws, cons, held_sg, bp_active, sc, bp_mob, sg_items, sg_n)
+    local merged = plane.active and ST.canvases.sg_time
+    if plane.active and not merged then return end
+    if merged and not ST.holo_merged then
+        for index = 1, #flat_sections do
+            local cv = ST.canvases[flat_sections[index]]
+            if cv then cv:clear() end
+        end
+        ST.holo_merged, ST.dedup.holo_ui = true, nil
+    elseif not merged and ST.holo_merged then
+        ST.canvases.sg_time:clear()
+        ST.dedup, ST.holo_merged = {}, false
+        ST.dedup.sg_time = ''
+    end
+    local icons, numbers, show_ball, show_wpn, show_c, s_str, g_str, n_slug, digits, label = hud_keys(plane, ws, cons, held_sg)
+    local backpack, txt, tone = bp_time_key(bp_mob)
+    local strat, timers = sg_icon_key(sg_items, sg_n), sg_time_key(sg_items, sg_n)
+    local prefix = plane.ui_sig .. '|A' .. ST.fade.out.right_q .. (bp_active and '|1|' or '|0|')
+    local key
+    if merged then
+        key = prefix .. icons .. ';' .. numbers .. ';' .. backpack .. ';' .. strat .. ';' .. timers
+        if ST.dedup.holo_ui == key then return end
+        merged:begin()
+    end
+    ui_section(merged, prefix, 'hud_icons', icons, draw_hud_icons, plane, cluster_w, ws, cons, held_sg, bp_active, sc,
+               show_ball, show_wpn, show_c, s_str, g_str, n_slug, digits)
+    ui_section(merged, prefix, 'hud_nums', numbers, draw_hud_nums, plane, cluster_w, ws, cons, held_sg, bp_active, sc,
+               show_ball, show_wpn, show_c, s_str, g_str, label)
+    ui_section(merged, prefix, 'bp_time', backpack, draw_bp_time, plane, cluster_w, txt, tone, sc)
+    ui_section(merged, prefix, 'sg_icons', strat, draw_sg_icons, plane, cluster_w, sg_items, sg_n, sc, bp_active)
+    ui_section(merged, prefix, 'sg_time', timers, draw_sg_time, plane, cluster_w, sg_items, sg_n, sc, bp_active)
+    if merged then
+        merged:finish()
+        ST.dedup.holo_ui = key
+    end
 end
 
 -- ---------------------------------------------------------------- Main Update Loop
@@ -2344,6 +2423,8 @@ local function frame(dt)
     if type(m) ~= 'table' then m = { in_mission = false, now = 0, epoch = 0 } end
     local now = tonumber(m.now) or 0
     ST.last_now = now
+    ST.render_t = (ST.render_t or 0) + clamp(dt or 0, 0, 0.1)
+    ST.frame_seq = (ST.frame_seq or 0) + 1
 
     scene_gate(now)
     register_options(now)
@@ -2696,9 +2777,12 @@ local function frame(dt)
         local SR = rawget(_G, 'stingray')
         if type(SR) == 'table' then ST.sup = ModSupply3D.new(SR) end
     end
+    if ST.sup and ST.sup.begin_frame then ST.sup.begin_frame(ST.frame_seq, ST.render_t) end
     if not ST.holo then ST.holo = ModHolo.new(rawget(_G, 'stingray') or {}) end
     local ho = ST.holo_opts
     ho.enabled, ho.scr, ho.sc = CFG.holo_3d ~= false, scr, sc
+    ho.render_t = ST.render_t
+    ho.ui_hz_mode = CFG.holo_ui_hz
     ho.hx, ho.hy, ho.w2d, ho.h2d = hx, hy, cluster_w, 128 * sc
     ho.hud_dx, ho.hud_dy, ho.arc_radius = CFG.hud_dx, CFG.hud_dy, CFG.arc_radius
     ho.arc_3d, ho.arc_dy = CFG.holo_arc_3d ~= false, CFG.arc_dy
@@ -2726,18 +2810,16 @@ local function frame(dt)
     end
 
     -- 5. Draw high-layer deduped icon & text canvases
-    local ui_alpha = fade.right_q / 100
-    draw_pass(ui_alpha, draw_sg_icons, ST.canvases.sg_icons, plane, cluster_w, sg_items, sg_n, sc, bp_on)
-    draw_pass(ui_alpha, draw_hud_icons, ST.canvases.hud_icons, plane, cluster_w, ws, cons, held_sg, bp_on, sc)
-    draw_pass(ui_alpha, draw_hud_nums, ST.canvases.hud_nums, plane, cluster_w, ws, cons, held_sg, bp_on, sc)
-    draw_pass(ui_alpha, draw_sg_time, ST.canvases.sg_time, plane, cluster_w, sg_items, sg_n, sc, bp_on)
-    draw_pass(ui_alpha, draw_bp_time, ST.canvases.bp_time, plane, cluster_w, bp_mob, sc)
+    draw_pass(fade.right_q / 100, draw_right_ui, plane, cluster_w, ws, cons, held_sg, bp_on, sc, bp_mob, sg_items, sg_n)
 
     -- 6. World-space 3D ammo / stim / grenade / resupply markers (top layer = zero cascade)
     if res_age >= 0.18 and ST.canvases.supply then
         if not ST.sup then
             local SR = rawget(_G, 'stingray')
-            if type(SR) == 'table' then ST.sup = ModSupply3D.new(SR) end
+            if type(SR) == 'table' then
+                ST.sup = ModSupply3D.new(SR)
+                if ST.sup and ST.sup.begin_frame then ST.sup.begin_frame(ST.frame_seq, ST.render_t) end
+            end
         end
         if ST.sup then
             local so = ST.sup_opts
@@ -2754,7 +2836,8 @@ local function frame(dt)
             so.show_supply = (CFG.show_supply ~= false)
             so.range_supply = CFG.range_supply
             so.max_items = CFG.pickup_max
-            so.hz = math.min(CFG.pickup_hz or 30, ST.guard.out.hz_cap >= 2 and 60 or 30)
+            so.hz = (CFG.pickup_hz == 0) and 0 or (CFG.pickup_hz or 30)
+            so.render_t = ST.render_t
             ST.sup.step(now, m, me, aim, so, sc)
         end
     end
@@ -2814,7 +2897,8 @@ local function frame(dt)
                 fo.range_friendly = CFG.field_range
                 fo.range_turret = CFG.field_turret_range
                 fo.max_items = CFG.field_max
-                fo.hz = math.min(CFG.pickup_hz or 30, ST.guard.out.hz_cap >= 2 and 60 or 30)
+                fo.hz = (ST.guard.out.hz_cap < 2) and 30 or ((CFG.pickup_hz == 0) and 0 or (CFG.pickup_hz or 30))
+                fo.render_t = ST.render_t
                 fo.riding_veh = (ST.veh and type(ST.veh.is_active) == 'function' and ST.veh.is_active()) or false
                 pcall(ST.field.step, now, m, me, aim, field_ents, fo, sc)
             end

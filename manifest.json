@@ -1,11 +1,11 @@
 {
-  "Name": "Minimal Tactical HUD v3.1.4",
+  "Name": "Minimal Tactical HUD v3.1.8",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 49,
-  "Description": "简约战术 HUD v3.1.4 · 优化 3D 标记、目标血条、指南针与爆炸预览。 | Minimal Tactical HUD v3.1.4 · Optimized 3D markers, target health bars, compass and blast previews.",
+  "Version": 53,
+  "Description": "简约战术 HUD v3.1.8 · 3D 投影支持原生同步、60 Hz 和 30 Hz 刷新模式；琥珀色膛内 +1 标记与弹药弧对齐。 | Minimal Tactical HUD v3.1.8 · Native Sync, 60 Hz and 30 Hz projection modes. Amber +1 chamber indicator aligned with the ammo arc.",
   "Options": [
     {
-      "Name": "Minimal Tactical HUD v3.1.4",
+      "Name": "Minimal Tactical HUD v3.1.8",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

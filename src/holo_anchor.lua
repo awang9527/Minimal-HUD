@@ -44,15 +44,17 @@ function M.new(E)
 
     local plane = {}
     local body_unit, body_world, bone_node, body_job, next_scan, cursor, nearest
-    local dx, dy, dz, side, ads, yaw, pitch, sway_r, sway_u, dynamic
+    local dx, dy, dz, side, ads, yaw, pitch, sway_r, sway_u, dynamic, base_fov
     local projected, candidate, corners, ui = {}, {}, {}, {}
     local next_ui, width, height, scale, left, top, depth_scale
     local arc_ui, next_arc_ui = {}, 0
+    local moving_until, arc_moving_until
     local cx2d, cy2d, u_arc, v_arc, arc_shift_x, arc_shift_y, proj_depth_scale
     local function reset()
+        moving_until, arc_moving_until = -1e9, -1e9
         body_unit, body_world, bone_node, body_job, next_scan = nil, nil, nil, nil, 0
         dx, dy, dz, side, ads, yaw, pitch = 0, 0, 1.32, 0, 0, nil, nil
-        sway_r, sway_u, dynamic, next_ui = 0, 0, 0, 0
+        sway_r, sway_u, dynamic, base_fov, next_ui = 0, 0, 0, nil, 0
         plane.active, plane.w3d, plane.ui_sig, ui[1] = false, 0, nil, nil
         plane.arc_active, plane.arc_w3d, plane.arc_ui_sig = false, 0, nil
         plane.u_arc, plane.v_arc, projected[1] = 0, 0, nil
@@ -135,7 +137,16 @@ function M.new(E)
         dz = damp(dz, bz and clamp(bz-rz, 0.25, 1.75) or 1.32, dt, 0.14)
         local sx, sy, sz = rx + dx, ry + dy, rz + dz
         local fov = call(opts.get_fov, now, ep, opts.world, aim)
-        if (cx-sx)^2 + (cy-sy)^2 + (cz-sz-0.26)^2 < 0.72^2 or (fov and (not finite(fov) or fov < 0.58)) then
+        if finite(fov) then
+            if aim.aiming ~= true then
+                base_fov = base_fov and math.max(fov, base_fov - 0.005 * dt) or fov
+            else
+                base_fov = base_fov and math.max(base_fov, fov) or fov
+            end
+        end
+        local head_d2 = (cx-sx)^2 + (cy-sy)^2 + (cz-sz-0.26)^2
+        local scope_fov = fov and (not finite(fov) or fov < 0.45 or (fov < 0.55 and (not base_fov or fov < base_fov * 0.62)))
+        if head_d2 < 0.45^2 or scope_fov then
             ads = damp(ads, 0, dt, AIM_EASE)
             return false
         end
@@ -169,7 +180,7 @@ function M.new(E)
             local px, py, pz = ox + across*ux + down*vx, oy + across*uy + down*vy, oz + down*vz
             local ex, ey, ez = px-cx, py-cy, pz-cz
             local depth = ex*fx + ey*fy + ez*fz
-            if not finite(depth) or depth <= 0.55 then return false end
+            if not finite(depth) or depth <= 0.25 then return false end
             local gx, gy
             if native then
                 gx, gy = call(opts.project_world, now, ep, opts.world, scr, aim, px, py, pz)
@@ -184,7 +195,7 @@ function M.new(E)
         local raw = candidate
         local wr = hypot(raw[4]-raw[1], raw[5]-raw[2]) / width
         local hr = hypot(raw[7]-raw[1], raw[8]-raw[2]) / height
-        if wr < 0.4 or wr > 2.2 or hr < 0.4 or hr > 2.2 or raw[4] <= raw[1]+8 or raw[8] <= raw[2]+8 then return false end
+        if wr < 0.3 or wr > 5.5 or hr < 0.3 or hr > 5.5 or raw[4] <= raw[1]+8 or raw[8] <= raw[2]+8 then return false end
         local zoom = clamp(hr, 0.78, 1.18) / hr
         local min_x, max_x = math.huge, -math.huge
         local min_y, max_y = math.huge, -math.huge
@@ -241,7 +252,10 @@ function M.new(E)
 
     function plane.arc_quad(cv, r_in, r_out, a0_deg, a1_deg, color)
         local a0, a1 = a0_deg * RAD, a1_deg * RAD
-        local c0, s0, c1, s1 = cos(a0), sin(a0), cos(a1), sin(a1)
+        plane.arc_quad_cs(cv, r_in, r_out, cos(a0), sin(a0), cos(a1), sin(a1), color)
+    end
+
+    function plane.arc_quad_cs(cv, r_in, r_out, c0, s0, c1, s1, color)
         local x0i, y0i, x0o, y0o, x1i, y1i, x1o, y1o
         if plane.arc_active then
             x0i, y0i = plane.arc_pt(c0 * r_in, s0 * r_in)
@@ -271,7 +285,17 @@ function M.new(E)
         arc_shift_y = clamp(0, margin - math.min(y1,y2,y3,y4), scr.h - margin - math.max(y1,y2,y3,y4))
     end
 
-    local function arc_signature(now, level, radius)
+    local function ui_interval(level, mode)
+        if mode == 3 then return 1/30 end
+        if mode == 2 then return level == 0 and 1/60 or level == 1 and 1/45 or 1/30 end
+        return level == 0 and 0 or level == 1 and 1/60 or 1/30
+    end
+
+    local function quantize(value)
+        return math.floor(value * 8 + 0.5)
+    end
+
+    local function arc_signature(now, level, mode, radius)
         if not plane.arc_active then
             if arc_ui.x or arc_ui.cx ~= cx2d or arc_ui.cy ~= cy2d or arc_ui.scale ~= scale then
                 plane.arc_ui_sig = string.format('%d:%d:%.2f', cx2d, cy2d, scale)
@@ -279,11 +303,20 @@ function M.new(E)
             end
             return
         end
-        if arc_ui.x and level >= 2 and now < next_arc_ui then return end
+        local interval = ui_interval(level, mode)
+        if interval > 0 and arc_ui.x and now >= next_arc_ui - 1.0 and now + 1e-9 < next_arc_ui then return end
         local ax, ay, asc = plane.arc_pt(0, radius + 12 * scale)
-        if arc_ui.x and abs(ax-arc_ui.x) < 0.75 and abs(ay-arc_ui.y) < 0.75 and abs(asc-arc_ui.scale) < 0.01 then return end
-        arc_ui.x, arc_ui.y, arc_ui.scale, next_arc_ui = ax, ay, asc, now + 1/30
-        plane.arc_ui_sig = string.format('A3D:%d:%d:%.2f', ax*2, ay*2, asc)
+        if arc_ui.x then
+            local delta = math.max(abs(ax-arc_ui.x), abs(ay-arc_ui.y))
+            if delta >= 0.75 or arc_ui.scale ~= scale or abs(asc-arc_ui.projected_scale) >= 0.01 then
+                arc_moving_until = now + 0.18
+            elseif now >= arc_moving_until or delta < 0.15 / math.max(1, scale) then
+                return
+            end
+        end
+        if interval > 0 then next_arc_ui = now + interval end
+        arc_ui.x, arc_ui.y, arc_ui.scale, arc_ui.projected_scale = ax, ay, scale, asc
+        plane.arc_ui_sig = string.format('A3D:%d:%d:%.2f', quantize(ax), quantize(ay), asc)
     end
 
     local function blend_weight(value, wanted, dt, enter, leave)
@@ -304,7 +337,7 @@ function M.new(E)
         local want_arc = valid and opts.arc_3d ~= false and not aiming
         local weight = blend_weight(plane.arc_w3d, want_arc, dt, 0.13, 0.075)
         plane.arc_w3d, plane.arc_active, plane.u_arc, plane.v_arc = weight, weight > 0, u_arc, v_arc
-        arc_signature(now, opts.load_level or 0, radius)
+        arc_signature(now, opts.load_level or 0, opts.ui_hz_mode, radius)
     end
 
     function plane.quad(cv, lu, lv, wide, tall, col, shx, shy)
@@ -322,22 +355,27 @@ function M.new(E)
         cv:triangle(x00+shx,y00+shy,x11+shx,y11+shy,x01+shx,y01+shy,col)
     end
 
-    local function signature(now, level)
-        if ui[1] and level >= 2 and now < next_ui then return end
-        local changed = not ui[1] or ui.scale ~= scale
-        if not changed then
+    local function signature(now, level, mode)
+        local interval = ui_interval(level, mode)
+        if interval > 0 and ui[1] and now >= next_ui - 1.0 and now + 1e-9 < next_ui then return end
+        if ui[1] then
+            local delta = 0
             for index = 1, 10, 3 do
-                if abs(corners[index]-ui[index]) >= 0.75 or abs(corners[index+1]-ui[index+1]) >= 0.75 then
-                    changed = true
-                    break
-                end
+                delta = math.max(delta, abs(corners[index]-ui[index]), abs(corners[index+1]-ui[index+1]))
+                if delta >= 0.75 then break end
+            end
+            if delta >= 0.75 or ui.scale ~= scale then
+                moving_until = now + 0.18
+            elseif now >= moving_until or delta < 0.15 / math.max(1, scale) then
+                return
             end
         end
-        if not changed then return end
-        next_ui, ui.scale = now + 1/30, scale
+        if interval > 0 then next_ui = now + interval end
+        ui.scale = scale
         for index = 1, 12 do ui[index] = corners[index] end
         plane.ui_sig = string.format('3D:%d:%d:%d:%d:%d:%d:%d:%d:%.2f',
-            ui[1]*2, ui[2]*2, ui[4]*2, ui[5]*2, ui[7]*2, ui[8]*2, ui[10]*2, ui[11]*2, scale)
+            quantize(ui[1]), quantize(ui[2]), quantize(ui[4]), quantize(ui[5]),
+            quantize(ui[7]), quantize(ui[8]), quantize(ui[10]), quantize(ui[11]), scale)
     end
 
     local function step(now, dt, mission, me, aim, opts)
@@ -346,7 +384,8 @@ function M.new(E)
         dt = math.max(0, dt or 0)
         local scr = opts.scr or mission.screen
         local valid = project(now, dt, mission.epoch, me, aim, opts, scr)
-        step_arc(now, dt, valid, aim, opts, scr)
+        local eval_t = finite(opts.render_t) and opts.render_t or now
+        step_arc(eval_t, dt, valid, aim, opts, scr)
         local blend = blend_weight(plane.w3d, valid, dt, 0.14, 0.08)
         plane.w3d, plane.active, plane.side, plane.dz, plane.ads_t = blend, blend > 0, side, dz, ads
         if not valid then yaw, pitch = nil, nil end
@@ -362,7 +401,7 @@ function M.new(E)
                 corners[index+2] = lerp(1, projected[index+2], blend)
             end
             depth_scale = hypot(corners[7]-corners[1], corners[8]-corners[2]) / height
-            signature(now, opts.load_level or 0)
+            signature(eval_t, opts.load_level or 0, opts.ui_hz_mode)
         end
         return plane
     end

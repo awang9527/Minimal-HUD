@@ -130,23 +130,30 @@ local me = {life='alive', position=vec(0,0,0), peer='aa'}
 local view = {camera=vec(0,0,1.6), forward=vec(0,1,0)}
 local function canvas()
     return {
-        draws=0, begin=function(self) self.draws=self.draws+1 end,
-        finish=noop, clear=noop, image=noop, text=noop, rect=noop, circle=noop, triangle=noop,
+        draws=0, clears=0, begin=function(self) self.draws=self.draws+1 end,
+        finish=noop, clear=function(self) self.clears=self.clears+1 end,
+        image=noop, text=noop, rect=noop, circle=noop, triangle=noop,
         screen=function() return screen end,
     }
 end
 
 do
     local buffers, projections, rear, offset = 0, 0, 0, 0
-    local front, behind, camera = vec(0,20,0), vec(0,-20,0), {}
+    local front, behind, far, camera = vec(0,20,0), vec(0,-20,0), vec(0,120,0), {}
+    local front_alive, pos_front, pos_behind, pos_far = true, 0, 0, 0
     local engine = {
         Application={worlds=function() return {world} end, back_buffer_size=function()
             buffers=buffers+1; return 1920,1080
         end},
         World={units=function() return {camera} end, units_by_resource=function(_, resource)
-            if resource=='cc102a849e8930ef' then return {front,behind} end
+            if resource=='cc102a849e8930ef' then return {front,behind,far} end
         end},
-        Unit={alive=function() return true end, world_position=function(unit) return unit end,
+        Unit={alive=function(unit) return unit~=front or front_alive end, world_position=function(unit)
+            if unit==front then pos_front=pos_front+1
+            elseif unit==behind then pos_behind=pos_behind+1
+            elseif unit==far then pos_far=pos_far+1 end
+            return unit
+        end,
             num_cameras=function() return 1 end, camera=function() return camera end},
         Camera={world_position=function() return view.camera end, world_to_screen=function(_, point)
             projections=projections+1
@@ -166,13 +173,66 @@ do
         supply.step(40+index/120,mission,me,view,opts,1)
     end
     assert(buffers==1 and rear==0 and projections==35 and opts.cv.draws==1, 'supply culling, pacing or jitter')
+    assert(pos_behind==1 and pos_far==1 and pos_front==16,
+        'supply pre-cull failed: front='..pos_front..' behind='..pos_behind..' far='..pos_far)
     offset=2
     supply.step(40.30,mission,me,view,opts,1)
     assert(opts.cv.draws==2, 'pickup movement')
+    front_alive=false
+    supply.step(40.35,mission,me,view,opts,1)
+    assert(opts.cv.clears==1, 'picked-up item did not clear canvas')
     supply.project_world(40.51,1,world,screen,view,0,20,1)
     assert(buffers==2, 'back buffer expiration')
     supply.project_world(40.52,1,world,{w=960,h=540,scale=2},view,0,20,1)
     assert(buffers==3, 'back buffer resize')
+
+    -- Native Full FPS (hz=0) with repeated Hub mission.now + advancing render_t/frame_seq
+    front_alive = true
+    pos_front, pos_behind, pos_far, projections = 0, 0, 0, 0
+    local opts_nat = {cv=canvas(), world=world, scene_ok=true, hz=0, render_t=50}
+    local cam_reads = 0
+    local orig_cpos = engine.Camera.world_position
+    engine.Camera.world_position = function() cam_reads = cam_reads + 1; return view.camera end
+    local nat_sup = require('mods/minimal_hud/supply_3d').new(engine)
+    for index = 1, 30 do
+        nat_sup.begin_frame(index)
+        opts_nat.render_t = 50 + index / 120
+        offset = index % 2 == 0 and 0.38 or -0.38
+        nat_sup.step(50.0, mission, me, view, opts_nat, 1)
+    end
+    assert(projections == 30 and pos_behind == 1 and pos_far == 1 and pos_front == 31 and cam_reads == 30 and opts_nat.cv.draws == 1,
+        'native supply fps failed: proj='..projections..' cam='..cam_reads..' draws='..opts_nat.cv.draws..' f='..pos_front..' b='..pos_behind..' far='..pos_far)
+    for index = 31, 35 do
+        nat_sup.begin_frame(index)
+        opts_nat.render_t = 50 + index / 120
+        offset = offset + 2
+        nat_sup.step(50.0, mission, me, view, opts_nat, 1)
+    end
+    assert(projections == 35 and opts_nat.cv.draws == 6, 'native supply moving redraw failed: '..opts_nat.cv.draws)
+    engine.Camera.world_position = orig_cpos
+    engine.Application.back_buffer_size = function() return 3840,2160 end
+    local smooth = require('mods/minimal_hud/supply_3d').new(engine)
+    local high = {cv=canvas(), world=world, scene_ok=true, hz=0}
+    high.cv.screen = function() return {w=1920,h=1080,scale=2} end
+    high.cv.image = function(self, slug, left, top, width) self.center = left + width / 2 end
+    local function track(frame, shift)
+        offset = 800 + 2 * shift
+        high.render_t = 60 + frame / 120
+        smooth.begin_frame(frame, high.render_t)
+        smooth.step(60, mission, me, view, high, 1)
+    end
+    track(1, 0)
+    track(2, 1)
+    for index = 1, 12 do
+        local shift = 1 + index * 0.3
+        track(index + 2, shift)
+        assert(high.cv.draws == index + 2 and math.abs(high.cv.center - 800 - shift) < 0.00001, '4K supply freeze or snapping')
+    end
+    track(15, 4.68)
+    assert(high.cv.draws == 15, '4K physical pixel threshold')
+    for frame = 16, 40 do track(frame, 4.68) end
+    for frame = 41, 70 do track(frame, 4.68 + (frame % 2 == 0 and 0.38 or -0.38)) end
+    assert(high.cv.draws == 15, '4K supply jitter after motion')
 end
 
 do
@@ -284,4 +344,68 @@ do
     blast.shutdown()
 end
 
-return '8 perf checks: supply/field culling, target combat, compass jitter, muzzle reuse PASS'
+do
+    local field_polls, dispatches, line_adds = 0, 0, 0
+    local pin_active = 0
+    local t_world, t_line = {}, {}
+    local engine = {
+        Application={main_world=function() return t_world end, worlds=function() return {t_world} end},
+        World={create_line_object=function() return t_line end, destroy_line_object=noop},
+        LineObject={
+            reset=noop,
+            add_line=function() line_adds=line_adds+1 end,
+            dispatch=function() dispatches=dispatches+1 end,
+        },
+        Network={
+            game_session=function() return 'sess' end,
+            peer_id=function() return 'me' end,
+            object_info=function(kind)
+                if kind=='vvhx8ga' then
+                    return {fields={{id='4b7fae39',name='wfxoobb'},{id='b463e168',name='kv9qrhc'}}}
+                elseif kind=='un6y1d' then
+                    return {fields={{id='00000001',name='u4d1h9a'}}}
+                end
+            end,
+        },
+        GameSession={
+            in_session=function() return true end,
+            objects_owned_by=function() return {101} end,
+            game_object_exists=function() return true end,
+            game_object_is_type=function(_,id,kind) return (id==101 and kind=='un6y1d') or (id==202 and kind=='vvhx8ga') end,
+            game_object_field=function(_,id,field)
+                if id==101 then return 202 end
+                if field=='kv9qrhc' then field_polls=field_polls+1; return pin_active end
+                if field=='wfxoobb' then return vec(80,0,2) end
+            end,
+        },
+        Vector3=vec,
+        Color=function(a,r,g,b) return {r,g,b,a} end,
+    }
+    local tether = require('mods/minimal_hud/waypoint_tether').new(engine)
+    local t_aim = {aiming=false, camera=vec(-3,-3,2), forward=vec(1,0,0)}
+    local t_opts = {on=true, style=1, color=1, xray=2, alpha=90, load_level=0}
+    for i=1,60 do
+        tether.step(90+i/120, mission, me, t_aim, t_opts, t_world)
+    end
+    assert(not tether.active and dispatches==0 and field_polls<=10,
+        'idle pin poll throttle failed: polls='..field_polls..' dispatches='..dispatches)
+    pin_active, field_polls, dispatches = 1, 0, 0
+    for i=1,60 do
+        tether.step(91+i/120, mission, me, t_aim, t_opts, t_world)
+    end
+    -- xray=2 dispatches both depth-tested and x-ray LineObjects (30 ticks * 2 = ~60 dispatches)
+    assert(tether.active and field_polls<=10 and dispatches>=50 and dispatches<=70,
+        'tether 60Hz cap/poll failed: polls='..field_polls..' dispatches='..dispatches)
+    local before = line_adds
+    tether.step(92.0, mission, me, t_aim, t_opts, t_world)
+    local fwd_lines = line_adds - before
+    t_aim.forward = vec(-1,0,0)
+    before = line_adds
+    tether.step(92.1, mission, me, t_aim, t_opts, t_world)
+    local away_lines = line_adds - before
+    assert(tether.active and away_lines <= fwd_lines - 25,
+        'beacon rear cull failed: fwd='..fwd_lines..' away='..away_lines)
+    tether.shutdown()
+end
+
+return '9 perf checks: supply pre-cull/field culling, target combat, compass jitter, muzzle reuse, tether cap/poll/cull PASS'
