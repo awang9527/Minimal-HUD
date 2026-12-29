@@ -1,11 +1,11 @@
 {
-  "Name": "Minimal Tactical HUD v3.1.10",
+  "Name": "Minimal Tactical HUD v3.1.11",
   "Guid": "03601ce9-c574-4854-96e0-877402745ece",
-  "Version": 55,
-  "Description": "简约战术 HUD v3.1.10 · 修复进任务下落闪退与弹道/爆炸范围预览不显示的问题。 | Minimal Tactical HUD v3.1.10 · Fixes mission-drop crash and restores trajectory & blast radius previews.",
+  "Version": 56,
+  "Description": "简约战术 HUD v3.1.11 · 更新 10 款备弹图标，提升小尺寸辨识度。 | Minimal Tactical HUD v3.1.11 · Updates 10 spare-ammo icons for better readability at small sizes.",
   "Options": [
     {
-      "Name": "Minimal Tactical HUD v3.1.10",
+      "Name": "Minimal Tactical HUD v3.1.11",
       "Description": "客机保护自动生效，无需重设。保留本机地图标点；队友地图标点仅房主可用。各版本请只启用一个。",
       "Include": [
         "data"

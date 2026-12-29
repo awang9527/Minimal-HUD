@@ -167,25 +167,44 @@ def generate_custom_ui_icons(generated=None) -> int:
             im = im.rotate(rot, resample=Image.BICUBIC, expand=False)
         store(im.resize((64, 64), Image.LANCZOS), name)
 
-    # 1) ui_mag.png — Tilted curved tactical rifle box magazine
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.polygon([(88, 56), (168, 56), (174, 184), (82, 184)], fill=W_FILL)
-    d.rectangle([104, 46, 152, 58], fill=W_SOFT)
-    d.rounded_rectangle([74, 182, 182, 206], radius=6, fill=W_FILL)
-    d.polygon([(98, 92), (158, 92), (160, 102), (100, 102)], fill=CLR)
-    d.polygon([(95, 134), (161, 134), (163, 144), (97, 144)], fill=CLR)
-    save_icon(im, 'ui_mag.png', 14)
+    white, cut = W_FILL, CLR
 
-    # 2) ui_mag_pistol.png — Slender steep-angled pistol magazine
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.polygon([(104, 52), (152, 52), (156, 192), (100, 192)], fill=W_FILL)
-    d.polygon([(112, 42), (144, 42), (150, 54), (106, 54)], fill=W_SOFT)
-    d.rounded_rectangle([88, 190, 168, 212], radius=6, fill=W_FILL)
-    for wy in (86, 118, 150):
-        d.ellipse([120, wy, 136, wy + 16], fill=CLR)
-    save_icon(im, 'ui_mag_pistol.png', 20)
+    def poly(*points, ink=white):
+        draw.polygon(points, fill=ink)
+
+    def box(left, top, right, bottom, radius=0, ink=white):
+        draw.rounded_rectangle((left, top, right, bottom), radius, fill=ink)
+
+    def hole(left, top, right, bottom, radius=0):
+        box(left, top, right, bottom, radius, cut)
+
+    def disc(center, height, radius, ink=white):
+        draw.ellipse((center-radius, height-radius, center+radius, height+radius), fill=ink)
+
+    def plate(left, top, right, bottom, bevel, ink=white):
+        poly(left+bevel, top, right-bevel, top, right, top+bevel, right, bottom-bevel,
+             right-bevel, bottom, left+bevel, bottom, left, bottom-bevel, left, top+bevel, ink=ink)
+
+    def save_mag(canvas, name, angle=0):
+        if angle:
+            canvas = canvas.rotate(angle, Image.BICUBIC)
+        alpha = canvas.resize((64, 64), Image.LANCZOS).getchannel('A')
+        output = Image.new('RGBA', alpha.size, white)
+        output.putalpha(alpha)
+        store(output, name)
+
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    poly(46, 42, 144, 22, 157, 88, 179, 144, 212, 187, 115, 234, 76, 168, 55, 104)
+    poly(45, 85, 166, 60, 170, 81, 48, 106, ink=cut)
+    poly(74, 197, 202, 134, 211, 152, 83, 215, ink=cut)
+    save_mag(canvas, 'ui_mag.png', 4)
+
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    box(96, 45, 160, 202, 6)
+    box(82, 183, 188, 215, 5)
+    save_mag(canvas, 'ui_mag_pistol.png', 32)
 
     # 3) ui_mag_smg.png — Tall straight narrow stick SMG magazine
     im = Image.new('RGBA', (256, 256), CLR)
@@ -197,81 +216,70 @@ def generate_custom_ui_icons(generated=None) -> int:
         d.rectangle([108, ry, 148, ry + 8], fill=CLR)
     save_icon(im, 'ui_mag_smg.png', 10)
 
-    # 4) ui_mag_drum.png — Circular drum / high-capacity MG magazine
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.rectangle([104, 34, 152, 92], fill=W_FILL)
-    d.rectangle([114, 24, 142, 38], fill=W_SOFT)
-    d.ellipse([46, 74, 210, 232], fill=W_FILL)
-    d.ellipse([88, 114, 168, 192], fill=CLR)
-    d.ellipse([106, 132, 150, 174], fill=W_FILL)
-    save_icon(im, 'ui_mag_drum.png', 0)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    box(95, 20, 161, 93, 5)
+    disc(128, 146, 91)
+    disc(128, 146, 54, cut)
+    disc(128, 146, 25)
+    save_mag(canvas, 'ui_mag_drum.png')
 
-    # 5) ui_mag_shell.png — Tilted 12-gauge shotgun shell with brass base
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([88, 42, 168, 164], radius=12, fill=W_FILL)
-    d.rectangle([94, 166, 162, 176], fill=CLR)
-    d.rounded_rectangle([88, 174, 168, 212], radius=4, fill=W_FILL)
-    d.rounded_rectangle([78, 204, 178, 222], radius=5, fill=W_FILL)
-    d.rectangle([102, 62, 154, 72], fill=CLR)
-    save_icon(im, 'ui_mag_shell.png', 16)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    for center, top in [(79, 25), (177, 45)]:
+        box(center-38, top, center+38, top+117, 9)
+        box(center-38, top+60, center+38, top+105)
+        hole(center-40, top+105, center+40, top+120)
+        box(center-38, top+127, center+38, top+169)
+        box(center-43, top+159, center+43, top+180, 4)
+    save_mag(canvas, 'ui_mag_shell.png', 12)
 
-    # 6) ui_mag_cell.png — Vertical energy heat-sink / plasma battery cell
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([100, 26, 156, 48], radius=6, fill=W_FILL)
-    d.rounded_rectangle([72, 52, 184, 224], radius=18, outline=W_FILL, width=18)
-    for cy in (84, 124, 164):
-        d.rounded_rectangle([96, cy, 160, cy + 24], radius=5, fill=W_FILL)
-    save_icon(im, 'ui_mag_cell.png', 0)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    plate(44, 25, 212, 231, 34)
+    poly(126, 48, 174, 48, 135, 108, 185, 108, 95, 213, 118, 143, 73, 143, ink=cut)
+    save_mag(canvas, 'ui_mag_cell.png', -8)
 
-    # 7) ui_mag_fuel.png — Pressurized flamethrower fuel canister
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([98, 28, 158, 48], radius=6, fill=W_FILL)
-    d.rectangle([114, 46, 142, 68], fill=W_FILL)
-    d.rounded_rectangle([68, 66, 188, 224], radius=30, fill=W_FILL)
-    d.polygon([(128, 102), (154, 150), (144, 182), (128, 192), (112, 182), (102, 150)], fill=CLR)
-    save_icon(im, 'ui_mag_fuel.png', 0)
+    for tank in ('fuel', 'chem'):
+        canvas = Image.new('RGBA', (256, 256), CLR)
+        draw = ImageDraw.Draw(canvas)
+        box(91, 20, 165, 44, 5)
+        box(110, 40, 146, 78)
+        plate(46, 64, 210, 232, 26)
+        if tank == 'fuel':
+            poly(126, 82, 155, 128, 171, 111, 180, 162, 162, 194, 139, 205,
+                 143, 178, 125, 152, 110, 183, 118, 205, 92, 193, 76, 166,
+                 80, 128, 99, 144, ink=cut)
+        else:
+            box(68, 86, 188, 181, 42, cut)
+            hole(94, 161, 162, 209, 7)
+            for axis in (102, 154):
+                disc(axis, 139, 16)
+            box(122, 186, 134, 211)
+        save_mag(canvas, f'ui_mag_{tank}.png')
 
-    # 8) ui_mag_chem.png — Sterilizer chemical gas canister
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([102, 28, 154, 46], radius=5, fill=W_FILL)
-    d.rectangle([116, 44, 140, 66], fill=W_FILL)
-    d.rounded_rectangle([72, 66, 184, 224], radius=24, fill=W_FILL)
-    d.rectangle([82, 106, 174, 120], fill=CLR)
-    d.rectangle([82, 162, 174, 176], fill=CLR)
-    d.ellipse([114, 128, 142, 154], fill=CLR)
-    save_icon(im, 'ui_mag_chem.png', 0)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    poly(115, 14, 141, 14, 188, 81, 188, 139, 158, 169, 98, 169, 68, 139, 68, 81)
+    hole(66, 85, 190, 109)
+    box(108, 164, 148, 240)
+    poly(128, 149, 207, 205, 207, 235, 128, 205, 49, 235, 49, 205)
+    save_mag(canvas, 'ui_mag_rocket.png')
 
-    # 9) ui_mag_rocket.png — Anti-tank warhead / rocket shell with stabilizer fins
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.polygon([(128, 22), (160, 86), (154, 176), (102, 176), (96, 86)], fill=W_FILL)
-    d.polygon([(102, 156), (68, 212), (96, 216), (112, 184)], fill=W_FILL)
-    d.polygon([(154, 156), (188, 212), (160, 216), (144, 184)], fill=W_FILL)
-    d.rectangle([114, 176, 142, 220], fill=W_FILL)
-    d.rectangle([102, 92, 154, 104], fill=CLR)
-    save_icon(im, 'ui_mag_rocket.png', 16)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    poly(54, 127, 54, 74, 100, 28, 156, 28, 202, 74, 202, 127)
+    hole(109, 78, 147, 101)
+    box(54, 148, 202, 220, 4)
+    box(44, 205, 212, 228, 4)
+    save_mag(canvas, 'ui_mag_grenade.png')
 
-    # 10) ui_mag_grenade.png — Chunky 40mm grenade launcher cartridge
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.pieslice([76, 32, 180, 144], start=180, end=360, fill=W_FILL)
-    d.rectangle([76, 86, 180, 134], fill=W_FILL)
-    d.rectangle([76, 134, 180, 146], fill=CLR)
-    d.rounded_rectangle([76, 146, 180, 206], radius=6, fill=W_FILL)
-    d.rounded_rectangle([68, 200, 188, 220], radius=6, fill=W_FILL)
-    save_icon(im, 'ui_mag_grenade.png', 14)
-
-    # 11) ui_mag_bolt.png — Angled tactical crossbow bolt
-    im = Image.new('RGBA', (256, 256), CLR)
-    d = ImageDraw.Draw(im)
-    d.polygon([(128, 22), (164, 90), (140, 82), (140, 184), (168, 222), (138, 212),
-               (128, 228), (118, 212), (88, 222), (116, 184), (116, 82), (92, 90)], fill=W_FILL)
-    save_icon(im, 'ui_mag_bolt.png', -28)
+    canvas = Image.new('RGBA', (256, 256), CLR)
+    draw = ImageDraw.Draw(canvas)
+    box(112, 65, 144, 232)
+    poly(128, 12, 184, 99, 128, 80, 72, 99)
+    poly(128, 143, 181, 224, 128, 207, 75, 224)
+    save_mag(canvas, 'ui_mag_bolt.png', -29)
 
     # 12) ui_mag_clip.png — 5-round stripper / autocannon clip
     im = Image.new('RGBA', (256, 256), CLR)
