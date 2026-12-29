@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/minimal_hud/main
-local VERSION = 'minimal_hud v3.1.8'
+local VERSION = 'minimal_hud v3.1.10'
 local Presets = require('mods/minimal_hud/presets')
 local Stages = require('mods/minimal_hud/reload_stages')
 local RATE_OWNER = 'mods/minimal_hud/main'
@@ -216,6 +216,7 @@ local ST = {
     field = nil,
     field_opts = {},
     blast = nil,
+    blast_error_logged = false,
     blast_opts = {},
     cmp = nil,
     cmp_opts = {},
@@ -2324,6 +2325,7 @@ local function sync_bp_rate(D, want_hz)
 end
 
 local function reset_mission_state()
+    ST.blast_error_logged = false
     ST.guard.reset()
     clear_all()
     ST.fade.reset()
@@ -2411,6 +2413,14 @@ local function update_hdr_state(now)
     if ST.hdr.out.sig ~= ST.hdr_sig then
         ST.hdr_sig = ST.hdr.out.sig
         clear_all()
+    end
+end
+
+local function call_blast_frame(now, m, me, bo, live_world)
+    local ok, err = pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh, live_world)
+    if not ok and not ST.blast_error_logged then
+        ST.blast_error_logged = true
+        print('[minimal_hud] blast controller error: ' .. tostring(err))
     end
 end
 
@@ -2695,7 +2705,7 @@ local function frame(dt)
         end
     end
 
-    -- Single static D.entities() fetch (Data Hub 0.7.0) shared by Vehicle HUD fallback & 3D Field Entities HUD
+    -- Shared field entities snapshot (D.entities v0.7.0) shared by Vehicle HUD fallback & 3D Field Entities HUD
     -- Throttled snapshot (12 Hz) and skipped on foot when 3D Field HUD is off.
     local field_ents = nil
     local want_field = (CFG.field_on ~= false) and (CFG.field_sentry_on ~= false or CFG.field_veh_on ~= false or CFG.field_turret_on ~= false)
@@ -3032,13 +3042,13 @@ local function frame(dt)
             bo.first_person = CFG.blast_first_person
             bo.net_stats = CFG.blast_net_stats
             bo.length = CFG.blast_length
-            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh, ST.sc_live and ST.sc_world or nil)
+            call_blast_frame(now, m, me, bo, ST.sc_live and ST.sc_world or nil)
         end
     elseif ST.blast then
         if CFG.blast_on == false then
             local bo = ST.blast_opts
             bo.on = false
-            pcall(ST.blast.frame, now, m, me, ST.wpn, bo, ST.veh, ST.sc_live and ST.sc_world or nil)
+            call_blast_frame(now, m, me, bo, ST.sc_live and ST.sc_world or nil)
         else
             pcall(ST.blast.clear)
         end
@@ -3151,6 +3161,7 @@ end
 
 update = my_update
 shutdown = function(...)
+    ST.blast_error_logged = false
     ST.guard.reset()
     ST.fade.reset()
     ST.hdr.reset()

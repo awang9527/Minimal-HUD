@@ -31,9 +31,9 @@ end
 local function read_xyz(p) return p.x, p.y, p.z end
 local function point(p, out)
     local px, py, pz
-    if type(p) == 'table' then
+    if type(p) == 'table' and getmetatable(p) == nil then
         px, py, pz = p.x, p.y, p.z
-    elseif type(p) == 'userdata' then
+    elseif type(p) == 'table' or type(p) == 'userdata' then
         px, py, pz = call(read_xyz, p)
     end
     if not (finite(px) and finite(py) and finite(pz)) then return nil end
@@ -129,6 +129,7 @@ function Module.new(E)
         return call(G.game_object_field, session, object, field)
     end
     local retry, battle_retry, battle_due, battle_time, battle_key = 0, 0, 0, nil, nil
+    local step_error_logged, battle_error_logged = false, false
     local prev_t = 0
     local queue, queue_n, kinds, units, lines = {}, 0, {}, {}, {}
     local function clear_queue()
@@ -803,6 +804,7 @@ function Module.new(E)
         return D_ref and call(D_ref.stratagem_catalog)
     end
 
+    host.stratagem_catalog = read_stratagem_catalog
     local battle_opts = { enemy_appearance = 2, stratagem_catalog = read_stratagem_catalog }
     local function battle_inner(elapsed, opts, tower_ranges, player_pos, camera_pos, c4_zones, silo_zones)
         if not battle then
@@ -846,8 +848,12 @@ function Module.new(E)
             if battle then battle_clear() end
             return
         end
-        local ok = pcall(battle_inner, elapsed, opts, tower_ranges, player_pos, camera_pos, c4_zones, silo_zones)
+        local ok, err = pcall(battle_inner, elapsed, opts, tower_ranges, player_pos, camera_pos, c4_zones, silo_zones)
         if not ok then
+            if not battle_error_logged then
+                battle_error_logged = true
+                print('[minimal_hud] blast battle error: ' .. tostring(err))
+            end
             battle_clear()
             battle_retry = now + 3
         end
@@ -877,6 +883,8 @@ function Module.new(E)
     end
 
     local function abandon()
+        frame_live_world = nil
+        step_error_logged, battle_error_logged = false, false
         col_cache, shared.color_frame = {}, 0
         stats = nil
         -- The engine owns the old world and its resources during teardown.
@@ -898,6 +906,8 @@ function Module.new(E)
     end
 
     local function release()
+        frame_live_world = nil
+        step_error_logged, battle_error_logged = false, false
         if not live(world) then abandon(); return end
         if host.Glow then call(host.Glow.quit, 'release') end
         host.Glow = nil
@@ -1126,6 +1136,10 @@ function Module.new(E)
         hide()
     end
 
+    function R.set_live_world(w)
+        frame_live_world = w
+    end
+
     R.abandon = abandon
     R.shutdown = release
 
@@ -1328,7 +1342,7 @@ function Module.new(E)
         -- A lingering hand pose or nearby model cannot bind the previous support weapon to the new entity.
         local excluded_id = pending_silo and previous_support_preview or nil
         local gun_cand, eff_slot, reloading = resolve_held_weapon(I, session, peer, held, wm, c,
-            seat_context == 'seat', binding, silo, excluded_id)
+            seat_context == 'grenadier' or seat_context == 'seat', binding, silo, excluded_id)
         local map_active = (gun_cand ~= nil and not gun_cand.guided and not gun_cand.w.silo_remote) or bg_active
         if map_active then I.MAP.step(now) end
 
@@ -1462,7 +1476,11 @@ function Module.new(E)
             abandon(); R.status = 'WAIT WORLD'; return
         end
         local ep = mission.epoch
-        if world ~= w or epoch ~= ep then abandon() end
+        if world ~= w or epoch ~= ep then
+            local current_live = frame_live_world == w
+            abandon()
+            if current_live then frame_live_world = w end
+        end
         shared.color_frame = shared.color_frame + 1
         local bc = math.floor(tonumber(opts.color) or tonumber(theme_id) or 1)
         cur_theme = math.max(1, math.min(5, bc))
@@ -1483,9 +1501,10 @@ function Module.new(E)
                 hide()
             end
             R.status = 'DISABLED'
+            frame_live_world = nil
             return
         end
-        if now < retry then hide(); return end
+        if now < retry then hide(); frame_live_world = nil; return end
 
         local session = call(N.game_session)
         if not session or call(G.in_session, session) ~= true then
@@ -1507,14 +1526,19 @@ function Module.new(E)
                 hide()
             end
         end
-        if not scope.peer then hide(); R.status = 'WAIT PEER'; return end
+        if not scope.peer then hide(); R.status = 'WAIT PEER'; frame_live_world = nil; return end
         R.session = session
         update_stats(opts.net_stats == true, changed)
 
-        local ok = pcall(step_inner, w, ep, me, wm, D, opts, idle_hz, seat_context, tower_ranges, session, peer)
         for key in pairs(col_cache) do col_cache[key] = nil end
+        local ok, err = pcall(step_inner, w, ep, me, wm, D, opts, idle_hz, seat_context, tower_ranges, session, peer)
+        for key in pairs(col_cache) do col_cache[key] = nil end
+        frame_live_world = nil
         if not ok then
+            local logged_step, logged_battle = step_error_logged, battle_error_logged
             call(release)
+            step_error_logged, battle_error_logged = true, logged_battle
+            if not logged_step then print('[minimal_hud] blast step error: ' .. tostring(err)) end
             world, epoch = w, ep
             retry = now + 2
             R.status = 'RECOVERING'
@@ -1561,10 +1585,6 @@ function Module.new_towers()
             if p then return p end
         end
         return fallback
-    end
-
-    function R.set_live_world(w)
-        frame_live_world = w
     end
 
     function R.reset()
@@ -2131,7 +2151,7 @@ function Module.create_controller(E)
             elseif t == 'silo_missile' then
                 towers.note_silo_launch(e)
             elseif t == 'silo_pod' or t == 'solo_silo' then
-                towers.note_silo_pod(e, false)
+                towers.note_silo(e, false)
             end
         end)
         subs[#subs + 1] = D.on('entity_died', function(e)
@@ -2142,7 +2162,7 @@ function Module.create_controller(E)
             elseif t == 'c4_charge' then
                 towers.note_c4(e, true)
             elseif t == 'silo_pod' or t == 'solo_silo' then
-                towers.note_silo_pod(e, true)
+                towers.note_silo(e, true)
             end
         end)
         subs[#subs + 1] = D.on('stratagem_called', function(e)

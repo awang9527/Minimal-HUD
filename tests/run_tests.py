@@ -21,6 +21,7 @@ for candidate in (
         sys.path.insert(0, str(candidate))
 
 ALL_PROBES = [
+    'blast_controller_probe.lua',
     'perf_probe.lua',
     'hud_fade_probe.lua',
     'hdr_perf3d_probe.lua',

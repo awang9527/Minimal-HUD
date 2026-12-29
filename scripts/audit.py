@@ -79,6 +79,7 @@ for fp in sorted(src_dir.glob('*.lua')):
         f'bal=({p_bal},{b_bal},{c_bal}) bad={bad_ops}'
     )
     assert not bad_ops, f'Lua 5.2+ syntax in {fp.name}: {bad_ops}'
+    assert 'game_object_fields' not in cleaned, f'Unsafe crashing API GameSession.game_object_fields found in {fp.name}!'
     assert opens == ends + untils, f'Block mismatch in {fp.name}: opens={opens} vs ends+until={ends + untils}'
     assert p_bal == 0 and b_bal == 0 and c_bal == 0, f'Delimiter imbalance in {fp.name}: {(p_bal, b_bal, c_bal)}'
     assert top_locals < 180, f'Too many top-level locals in {fp.name}: {top_locals}'
